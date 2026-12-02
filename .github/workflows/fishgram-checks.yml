@@ -80,7 +80,11 @@ jobs:
           $recipe=Get-Content -Raw fishgram.json | ConvertFrom-Json
           $version=Get-Content -Raw tdesktop/Telegram/build/version
           if ($version -notmatch '(?m)^AppVersionStr\s+(\d+\.\d+\.\d+)\s*\r?$') { throw 'Unknown source version' }
+          $qtSource=Get-Content -Raw tdesktop/Telegram/build/qt_version.py
+          $qtPins=[regex]::Matches($qtSource, "os\.environ\['QT'\] = '(\d+\.\d+\.\d+)'")
+          if ($qtPins.Count -ne 1) { throw 'Unknown source Qt pin' }
           $recipe.upstreamVersion=$Matches[1]
+          $recipe.qt=$qtPins[0].Groups[1].Value
           $recipe.releaseReady=$false
           $recipe | ConvertTo-Json -Depth 4 | Set-Content fishgram.json
       - name: Exact dependency cache identity
@@ -194,7 +198,11 @@ jobs:
           $recipe=Get-Content -Raw fishgram.json | ConvertFrom-Json
           $version=Get-Content -Raw tdesktop/Telegram/build/version
           if ($version -notmatch '(?m)^AppVersionStr\s+(\d+\.\d+\.\d+)\s*\r?$') { throw 'Unknown source version' }
+          $qtSource=Get-Content -Raw tdesktop/Telegram/build/qt_version.py
+          $qtPins=[regex]::Matches($qtSource, "os\.environ\['QT'\] = '(\d+\.\d+\.\d+)'")
+          if ($qtPins.Count -ne 1) { throw 'Unknown source Qt pin' }
           $recipe.upstreamVersion=$Matches[1]
+          $recipe.qt=$qtPins[0].Groups[1].Value
           $recipe.releaseReady=$false
           $recipe | ConvertTo-Json -Depth 4 | Set-Content fishgram.json
       - name: Exact dependency cache identity
