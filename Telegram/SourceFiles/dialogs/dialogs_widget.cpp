@@ -3636,6 +3636,24 @@ void Widget::startRestrictedGlobalSearch(
 				return;
 			}
 			restrictedGlobalSearchPage(std::move(page));
+		},
+		[=](std::vector<Data::MessagePosition> positions) {
+			if (generation != _restrictedSearchGeneration) {
+				return;
+			}
+			_inner->restrictedSearchPreview(
+				generation,
+				positions,
+				_inner->uniqueSearchResults());
+			listScrollUpdated();
+			update();
+		},
+		[=](Api::RestrictedGlobalSearchCoordinator::Progress progress) {
+			if (generation != _restrictedSearchGeneration) {
+				return;
+			}
+			_inner->restrictedSearchProgress(generation, progress);
+			update();
 		});
 	if (_searchWithPostsPreview) {
 		base::call_delayed(officialDelay, this, [=] {

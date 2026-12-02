@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "info/global_media/info_global_media_inner_widget.h"
 #include "info/global_media/global_media_empty_state.h"
+#include "ui/painter.h"
 #include "ui/restricted_search_status.h"
 
 #include "info/global_media/info_global_media_provider.h"
@@ -60,16 +61,36 @@ InnerWidget::InnerWidget(
 			const std::optional<GlobalMediaSliceSnapshot> &snapshot) {
 		_empty->setLoading(_list->globalMediaRestrictedSearchLoading());
 		if (!snapshot) {
-			_status->hide();
-			_empty->setStatus(QString(), [] {});
+			_restrictedSearchProgress = _list
+				->globalMediaRestrictedSearchProgress();
+			syncRestrictedSearchProgress();
+			const auto progressText = Ui::RestrictedSearchProgressText(
+				_restrictedSearchProgress);
+			if (progressText.isEmpty()) {
+				_status->hide();
+				_empty->setStatus(QString(), [] {});
+			} else {
+				_status->setText(progressText);
+				_status->show();
+			}
+			update();
 			refreshHeight();
 			return;
 		}
+		_restrictedSearchProgress = _list
+			->globalMediaRestrictedSearchProgress();
+		syncRestrictedSearchProgress();
 		auto text = QString();
-		if (snapshot->partial) {
+		const auto progressText = Ui::RestrictedSearchProgressText(
+			_restrictedSearchProgress);
+		if (snapshot->partial && !progressText.isEmpty()) {
+			text = progressText;
+		} else if (snapshot->partial) {
 			text = _controller->session().settings().restrictedGlobalSearchEnabled()
 				? Ui::RestrictedSearchFailureText(snapshot->error)
 				: tr::lng_fishgram_media_search_failed(tr::now);
+		} else if (!progressText.isEmpty()) {
+			text = progressText;
 		} else if (!snapshot->exactTotal
 			&& (snapshot->hasMore
 				|| _list->globalMediaRestrictedSearchLoading())) {
@@ -107,7 +128,8 @@ InnerWidget::InnerWidget(
 			? style::cur_pointer
 			: style::cur_default);
 		_status->setVisible(!text.isEmpty()
-			&& !snapshot->positions.empty());
+			&& (!snapshot->positions.empty() || !progressText.isEmpty()));
+		update();
 		refreshHeight();
 	}, _list->lifetime());
 }
@@ -193,6 +215,68 @@ void InnerWidget::refreshHeight() {
 		return;
 	}
 	resize(width(), recountHeight());
+}
+
+bool InnerWidget::restrictedSearchProgressSlides() const {
+	const auto &progress = _restrictedSearchProgress;
+	return progress.phase == RestrictedSearch::ProgressPhase::Indeterminate
+		|| (progress.phase == RestrictedSearch::ProgressPhase::Blocked
+			&& progress.total <= 0);
+}
+
+void InnerWidget::syncRestrictedSearchProgress() {
+	if (!_restrictedSearchProgressAnimationReady) {
+		_restrictedSearchProgressAnimation.init([=](crl::time) {
+			if (!restrictedSearchProgressSlides()) {
+				return false;
+			}
+			update();
+			return true;
+		});
+		_restrictedSearchProgressAnimationReady = true;
+	}
+	if (restrictedSearchProgressSlides()
+		&& !_restrictedSearchProgressAnimation.animating()) {
+		_restrictedSearchProgressAnimation.start();
+	}
+}
+
+void InnerWidget::paintEvent(QPaintEvent *e) {
+	RpWidget::paintEvent(e);
+	if (!_restrictedSearchProgress.barVisible() || width() <= 0) {
+		return;
+	}
+	auto p = Painter(this);
+	const auto line = st::infoRestrictedSearchProgress;
+	const auto top = (_status && _status->isVisible())
+		? std::max(0, _status->y() + _status->height() - line)
+		: 0;
+	const auto fullWidth = width();
+	const auto &progress = _restrictedSearchProgress;
+	const auto known = progress.total > 0
+		&& (progress.phase == RestrictedSearch::ProgressPhase::Determinate
+			|| progress.phase == RestrictedSearch::ProgressPhase::Blocked);
+	if (known) {
+		auto filled = fullWidth * progress.completed / progress.total;
+		if (filled < 0) {
+			filled = 0;
+		} else if (filled > fullWidth) {
+			filled = fullWidth;
+		}
+		if (filled > 0) {
+			p.fillRect(0, top, filled, line, st::windowActiveTextFg);
+		}
+		return;
+	}
+	const auto span = std::max(line, fullWidth / 4);
+	const auto travel = std::max(1, fullWidth + span);
+	constexpr auto kPeriod = crl::time(1200);
+	const auto shift = int((crl::now() % kPeriod) * travel / kPeriod) - span;
+	const auto left = std::max(0, shift);
+	const auto right = std::min(fullWidth, shift + span);
+	if (right > left) {
+		p.fillRect(left, top, right - left, line, st::windowActiveTextFg);
+	}
 }
 
 int InnerWidget::recountHeight() {

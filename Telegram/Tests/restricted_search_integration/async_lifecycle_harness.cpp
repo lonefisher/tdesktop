@@ -88,6 +88,7 @@ void preparationSignalsAndGeneration();
 void manyCandidatesFloodRecovery();
 void networkRetryAndDecodeReentrancy();
 void synchronousCancellation();
+void officialPreviewProgressAndPace();
 int main() {
 	try {
 		for (const auto &[name, run] : std::vector<std::pair<const char*, void(*)()>>{
@@ -96,10 +97,11 @@ int main() {
 			{"account/flood",sharedAccountFloodAndLimits},{"input delays",inputDelays},
 			{"type matrix",typeMatrix},{"preparation signals/generation",preparationSignalsAndGeneration},
 			{"106 candidates flood recovery",manyCandidatesFloodRecovery},{"network retry/decode cancellation",networkRetryAndDecodeReentrancy},
-			{"synchronous dispatch cancellation",synchronousCancellation}}) {
+			{"synchronous dispatch cancellation",synchronousCancellation},
+			{"official preview, progress and pace",officialPreviewProgressAndPace}}) {
 			run(); std::cout << "PASS: " << name << '\n';
 		}
-		std::cout << "production core: 13 scenarios passed\n"; return 0;
+		std::cout << "production core: 14 scenarios passed\n"; return 0;
 	}
 	catch (const std::exception &e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }
 }
@@ -298,6 +300,132 @@ void networkRetryAndDecodeReentrancy() {
 	Fixture flood; flood.start(); flood.transport.error(0,{C::Failure::FloodWait,5000}); flood.flush();
 	auto requests=flood.transport.sent.size(); flood.core.retry(); flood.flush();
 	check(flood.transport.sent.size()==requests,"retry must respect cooldown");
+}
+void officialPreviewProgressAndPace() {
+	constexpr auto count = 30;
+	Clock clock;
+	Candidates candidates;
+	Transport transport;
+	for (C::Peer peer = 1; peer <= count; ++peer) {
+		candidates.facts.candidates.push_back(candidate(peer));
+	}
+	auto previews = 0;
+	auto previewAt = int64_t(-1);
+	auto pageAt = int64_t(-1);
+	std::vector<RestrictedSearch::Progress> progress;
+	std::vector<C::Page> pages;
+	C::Events events;
+	events.preview = [&](std::vector<C::Engine::Item> items) {
+		check(items.size() == 1 && items[0].position.peer == 9, "official preview item");
+		++previews;
+		previewAt = clock.now();
+	};
+	events.progress = [&](RestrictedSearch::Progress state) {
+		progress.push_back(state);
+	};
+	C::Coordinator core(transport, clock, candidates, std::make_shared<C::Account>(), events);
+	C::Query query;
+	query.merge.pageSize = 50;
+	core.start(std::move(query), [&](C::Page page) {
+		pageAt = clock.now();
+		pages.push_back(std::move(page));
+	});
+	clock.advance(0);
+	check(!transport.sent.empty() && transport.sent[0].request.peer == 0, "official request");
+	auto supplementsAtStart = 0;
+	for (const auto &sent : transport.sent) {
+		if (sent.request.peer) ++supplementsAtStart;
+	}
+	check(supplementsAtStart == 1, "send interval still admits one supplement");
+	transport.reply(0, end({ message(5000, 9, 1) }));
+	check(previews == 1 && previewAt == 0, "official results before supplements finish");
+	check(pages.empty(), "merged page still waits for every chat");
+	auto sawStart = false;
+	for (const auto &state : progress) {
+		if (state.phase == RestrictedSearch::ProgressPhase::Determinate
+			&& state.total == count
+			&& state.completed == 0
+			&& state.percent() == 0) {
+			sawStart = true;
+		}
+	}
+	check(sawStart, "progress 0/total while enhanced search is running");
+	auto handled = size_t(1);
+	while (pages.empty()) {
+		while (handled < transport.sent.size()) {
+			const auto index = handled++;
+			const auto peer = transport.sent[index].request.peer;
+			check(peer != 0, "supplement peer");
+			transport.reply(index, end({ message(1000 - int64_t(peer), peer, 1) }));
+		}
+		if (!pages.empty()) break;
+		const auto before = transport.sent.size();
+		clock.advance(clock.now() + RestrictedSearch::AccountSchedule::kSendInterval);
+		check(transport.sent.size() <= before + 1, "pace stays one new request per interval");
+		check(clock.now() < 60000, "enhanced search did not finish");
+	}
+	check(pageAt > previewAt, "preview is earlier than the merged page");
+	check(pageAt >= (count - 1) * RestrictedSearch::AccountSchedule::kSendInterval,
+		"completion stays on the flood-safe send interval");
+	auto keptOfficial = false;
+	for (const auto &item : pages[0].items) {
+		if (item.peer == 9 && item.msg == 1) keptOfficial = true;
+	}
+	check(keptOfficial, "merged page keeps the official result");
+	check(!progress.empty()
+		&& progress.back().phase == RestrictedSearch::ProgressPhase::Hidden,
+		"progress hides when enhanced search finishes");
+	check(previews == 1, "official preview is not repeated");
+	core.cancel();
+	const auto previewsAfterCancel = previews;
+	const auto pagesAfterCancel = pages.size();
+	if (transport.sent.size() > handled) {
+		transport.reply(handled, end({ message(1, 99, 1) }));
+	}
+	check(previews == previewsAfterCancel && pages.size() == pagesAfterCancel,
+		"cancel drops late enhanced results");
+
+	Clock floodClock;
+	Candidates floodCandidates;
+	Transport floodTransport;
+	for (C::Peer peer = 1; peer <= 4; ++peer) {
+		floodCandidates.facts.candidates.push_back(candidate(peer));
+	}
+	std::vector<RestrictedSearch::Progress> floodProgress;
+	C::Events floodEvents;
+	floodEvents.progress = [&](RestrictedSearch::Progress state) {
+		floodProgress.push_back(state);
+	};
+	C::Coordinator flood(
+		floodTransport,
+		floodClock,
+		floodCandidates,
+		std::make_shared<C::Account>(),
+		floodEvents);
+	flood.start({}, [](C::Page) {});
+	floodClock.advance(0);
+	floodTransport.reply(0, end());
+	check(floodTransport.sent.size() >= 2, "flood setup sent a supplement");
+	floodTransport.error(1, { C::Failure::FloodWait, 5000 });
+	floodClock.advance(0);
+	auto blocked = false;
+	for (const auto &state : floodProgress) {
+		if (state.phase == RestrictedSearch::ProgressPhase::Blocked
+			&& state.total == 4
+			&& state.completed == 0
+			&& state.percent() == 0
+			&& state.block == RestrictedSearch::ProgressBlock::FloodWait
+			&& state.retryAfterMs > 0) {
+			blocked = true;
+		}
+	}
+	check(blocked, "flood keeps a real fraction instead of a full bar");
+	std::cout << "preview_ms=" << previewAt
+		<< " full_page_ms=" << pageAt
+		<< " sources=" << count
+		<< " interval_ms=" << RestrictedSearch::AccountSchedule::kSendInterval
+		<< " early_supplements=" << supplementsAtStart
+		<< '\n';
 }
 void synchronousCancellation() {
 	struct CancellingTransport final : C::Transport {

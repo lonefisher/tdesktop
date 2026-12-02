@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "dialogs/dialogs_inner_widget.h"
 
+#include "ui/restricted_search_status.h"
+
 #include "dialogs/dialogs_three_state_icon.h"
 #include "dialogs/ui/chat_search_empty.h"
 #include "dialogs/ui/chat_search_in.h"
@@ -23,6 +25,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/history_view_context_menu.h"
 #include "history/view/media/history_view_save_document_action.h"
 #include "history/view/history_view_subsection_tabs.h"
+#include "data/data_peer_id.h"
 #include "history/history.h"
 #include "history/history_item.h"
 #include "history/history_item_helpers.h"
@@ -1698,8 +1701,11 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 
 		const auto showUnreadInSearchResults = uniqueSearchResults();
 		if (_previewResults.empty() && _searchResults.empty()) {
-			if (_loadingAnimation || _restrictedSearchActive) {
-				const auto countText = _restrictedSearchActive
+			if (_loadingAnimation || restrictedSearchHeaderVisible()) {
+				const auto countText = (_restrictedSearchProgress.barVisible()
+						&& !_restrictedSearchCount)
+					? QString()
+					: _restrictedSearchActive
 					? (_restrictedSearchCount
 						? tr::lng_search_found_results(
 							tr::now,
@@ -1710,12 +1716,7 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 							lt_count,
 							_restrictedSearchLoadedCount))
 					: tr::lng_contacts_loading(tr::now);
-				const auto status = _restrictedSearchPending.pending()
-					? tr::lng_contacts_loading(tr::now)
-					: _restrictedSearchStatus;
-				const auto text = status.isEmpty()
-					? countText
-					: (countText + u" · "_q + status);
+				const auto text = restrictedSearchHeaderStatus(countText);
 				const auto availableWidth = std::max(
 					0,
 					width() - 2 * st::searchedBarPosition.x());
@@ -1730,6 +1731,7 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 					st::searchedBarPosition.y(),
 					width(),
 					elided);
+				paintRestrictedSearchProgress(p, fullWidth);
 				p.translate(0, st::searchedBarHeight);
 			}
 			return;
@@ -1857,18 +1859,14 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 				width()
 					- 2 * st::searchedBarPosition.x()
 					- filterSpace);
-			const auto status = _restrictedSearchPending.pending()
-				? tr::lng_contacts_loading(tr::now)
-				: _restrictedSearchStatus;
-			const auto statusText = status.isEmpty()
-				? countText
-				: (countText + u" · "_q + status);
+			const auto statusText = restrictedSearchHeaderStatus(countText);
 			p.setFont(st::searchedBarFont);
 			p.drawTextLeft(
 				st::searchedBarPosition.x(),
 				st::searchedBarPosition.y(),
 				width(),
 				st::searchedBarFont->elided(statusText, availableWidth));
+			paintRestrictedSearchProgress(p, fullWidth);
 			if (hasFilter) {
 				p.setFont(filterFont);
 				p.drawTextLeft(
@@ -4752,6 +4750,8 @@ InnerWidget::~InnerWidget() {
 
 void InnerWidget::clearSearchResults(bool alsoPeerSearchResults) {
 	_restrictedSearchActive = false;
+	_restrictedSearchHasPreview = false;
+	_restrictedSearchReplacePending = false;
 	_restrictedSearchCount = std::nullopt;
 	_restrictedSearchLoadedCount = 0;
 	_restrictedSearchStatus.clear();
@@ -5068,12 +5068,213 @@ bool InnerWidget::uniqueSearchResults() const {
 
 void InnerWidget::restrictedSearchPendingStarted(std::uint64_t generation) {
 	_restrictedSearchPending.begin(generation);
+	_restrictedSearchReplacePending = true;
 	refresh();
 }
 
 void InnerWidget::restrictedSearchPendingCancelled(std::uint64_t generation) {
 	_restrictedSearchPending.cancel(generation);
+	_restrictedSearchHasPreview = false;
+	_restrictedSearchProgress = {};
+	syncRestrictedSearchProgressAnimation();
 	refreshEmpty();
+}
+
+bool InnerWidget::restrictedSearchHeaderVisible() const {
+	return _restrictedSearchActive || _restrictedSearchProgress.barVisible();
+}
+
+bool InnerWidget::restrictedSearchProgressSlides() const {
+	const auto &progress = _restrictedSearchProgress;
+	return progress.phase == RestrictedSearch::ProgressPhase::Indeterminate
+		|| (progress.phase == RestrictedSearch::ProgressPhase::Blocked
+			&& progress.total <= 0);
+}
+
+void InnerWidget::syncRestrictedSearchProgressAnimation() {
+	if (!_restrictedSearchProgressAnimationReady) {
+		_restrictedSearchProgressAnimation.init([=](crl::time) {
+			if (!restrictedSearchProgressSlides()) {
+				return false;
+			}
+			update();
+			return true;
+		});
+		_restrictedSearchProgressAnimationReady = true;
+	}
+	if (restrictedSearchProgressSlides()
+		&& !_restrictedSearchProgressAnimation.animating()) {
+		_restrictedSearchProgressAnimation.start();
+	}
+}
+
+QString InnerWidget::restrictedSearchHeaderStatus(
+		const QString &countText) const {
+	const auto progressText = Ui::RestrictedSearchProgressText(
+		_restrictedSearchProgress);
+	const auto status = !progressText.isEmpty()
+		? progressText
+		: (_restrictedSearchPending.pending()
+			? tr::lng_contacts_loading(tr::now)
+			: _restrictedSearchStatus);
+	if (status.isEmpty()) {
+		return countText;
+	}
+	if (countText.isEmpty()) {
+		return status;
+	}
+	return countText + u" · "_q + status;
+}
+
+void InnerWidget::paintRestrictedSearchProgress(Painter &p, int fullWidth) {
+	if (!_restrictedSearchProgress.barVisible() || fullWidth <= 0) {
+		return;
+	}
+	const auto line = st::dialogsSearchProgress;
+	const auto top = std::max(0, st::searchedBarHeight - line);
+	const auto &progress = _restrictedSearchProgress;
+	const auto known = progress.total > 0
+		&& (progress.phase == RestrictedSearch::ProgressPhase::Determinate
+			|| progress.phase == RestrictedSearch::ProgressPhase::Blocked);
+	if (known) {
+		auto filled = (progress.total > 0)
+			? (fullWidth * progress.completed / progress.total)
+			: 0;
+		if (filled < 0) {
+			filled = 0;
+		} else if (filled > fullWidth) {
+			filled = fullWidth;
+		}
+		if (filled > 0) {
+			p.fillRect(0, top, filled, line, st::windowActiveTextFg);
+		}
+		return;
+	}
+	const auto span = std::max(line, fullWidth / 4);
+	const auto travel = std::max(1, fullWidth + span);
+	constexpr auto kPeriod = crl::time(1200);
+	const auto shift = int((crl::now() % kPeriod) * travel / kPeriod) - span;
+	const auto left = std::max(0, shift);
+	const auto right = std::min(fullWidth, shift + span);
+	if (right > left) {
+		p.fillRect(left, top, right - left, line, st::windowActiveTextFg);
+	}
+}
+
+void InnerWidget::restrictedSearchPreview(
+		std::uint64_t generation,
+		const std::vector<Data::MessagePosition> &positions,
+		bool uniquePeers) {
+	if (!_restrictedSearchPending.current(generation)) {
+		return;
+	}
+	if (_restrictedSearchReplacePending) {
+		_searchResults.clear();
+		_searchedCount = _searchedMigratedCount = 0;
+		_restrictedSearchReplacePending = false;
+	}
+	_restrictedSearchHasPreview = true;
+	_restrictedSearchActive = true;
+	_searchWaiting = true;
+	_searchLoading = false;
+	mergeRestrictedSearchPositions(positions, uniquePeers);
+	refresh();
+}
+
+void InnerWidget::restrictedSearchProgress(
+		std::uint64_t generation,
+		const RestrictedSearch::Progress &progress) {
+	if (!_restrictedSearchPending.current(generation)) {
+		return;
+	}
+	_restrictedSearchProgress = progress;
+	if (progress.barVisible()) {
+		_restrictedSearchActive = true;
+	}
+	syncRestrictedSearchProgressAnimation();
+	refresh();
+}
+
+void InnerWidget::mergeRestrictedSearchPositions(
+		const std::vector<Data::MessagePosition> &positions,
+		bool uniquePeers) {
+	auto existing = std::vector<RestrictedSearch::PreviewKey>();
+	existing.reserve(_searchResults.size());
+	for (const auto &row : _searchResults) {
+		const auto position = row->item()->position();
+		existing.push_back({
+			int64_t(position.date),
+			int64_t(position.fullId.peer.value),
+			int64_t(position.fullId.msg.bare),
+		});
+	}
+	auto incoming = std::vector<RestrictedSearch::PreviewKey>();
+	incoming.reserve(positions.size());
+	for (const auto &position : positions) {
+		const auto item = session().data().message(position.fullId);
+		if (!item) {
+			continue;
+		}
+		const auto key = RestrictedSearch::PreviewKey{
+			int64_t(position.date),
+			int64_t(position.fullId.peer.value),
+			int64_t(position.fullId.msg.bare),
+		};
+		const auto already = ranges::find(existing, key) != existing.end();
+		if (!already
+			&& uniquePeers
+			&& hasHistoryInResults(item->history())) {
+			continue;
+		}
+		incoming.push_back(key);
+	}
+	const auto merged = RestrictedSearch::MergePreviewKeys(
+		existing,
+		incoming);
+	auto rows = std::vector<std::unique_ptr<FakeRow>>();
+	rows.reserve(_searchResults.size());
+	for (auto &row : _searchResults) {
+		rows.push_back(std::move(row));
+	}
+	_searchResults.clear();
+	_searchResults.reserve(merged.size());
+	for (const auto &key : merged) {
+		const auto kept = ranges::find_if(rows, [&](const auto &row) {
+			if (!row) {
+				return false;
+			}
+			const auto position = row->item()->position();
+			return int64_t(position.fullId.peer.value) == key.peer
+				&& int64_t(position.fullId.msg.bare) == key.msg;
+		});
+		if (kept != rows.end()) {
+			_searchResults.push_back(std::move(*kept));
+			continue;
+		}
+		const auto item = session().data().message(FullMsgId(
+			PeerId(PeerIdHelper(uint64_t(key.peer))),
+			MsgId(key.msg)));
+		if (!item) {
+			continue;
+		}
+		const auto history = item->history();
+		_searchResults.push_back(std::make_unique<FakeRow>(
+			Key(),
+			item,
+			[=] {
+				const auto it = ranges::find(
+					_searchResults,
+					item.get(),
+					[](const auto &row) { return row->item().get(); });
+				if (it != _searchResults.end()) {
+					repaintSearchResult(int(it - _searchResults.begin()));
+				}
+			}));
+		trackResultsHistory(history);
+		if (uniquePeers && !history->unreadCountKnown()) {
+			history->owner().histories().requestDialogEntry(history);
+		}
+	}
 }
 
 bool InnerWidget::hasHistoryInResults(not_null<History*> history) const {
@@ -5190,31 +5391,16 @@ void InnerWidget::restrictedSearchPage(
 	}
 	_searchWaiting = hasMore;
 	_searchLoading = false;
-	if (replace) {
-		clearSearchResults(false);
+	if (replace && !_restrictedSearchHasPreview) {
+		_searchResults.clear();
+		_searchedCount = _searchedMigratedCount = 0;
 	}
+	_restrictedSearchReplacePending = false;
 	_restrictedSearchActive = true;
 	_restrictedSearchCount = exactTotal;
 	_restrictedSearchLoadedCount = loadedCount;
 	_restrictedSearchStatus = std::move(status);
-	const auto key = Key();
-	for (const auto &position : positions) {
-		if (const auto item = session().data().message(position.fullId)) {
-			if (uniquePeers && hasHistoryInResults(item->history())) {
-				continue;
-			}
-			const auto index = int(_searchResults.size());
-			_searchResults.push_back(std::make_unique<FakeRow>(
-				key,
-				item,
-				[=] { repaintSearchResult(index); }));
-			trackResultsHistory(item->history());
-			if (uniquePeers && !item->history()->unreadCountKnown()) {
-				item->history()->owner().histories().requestDialogEntry(
-					item->history());
-			}
-		}
-	}
+	mergeRestrictedSearchPositions(positions, uniquePeers);
 	refresh();
 }
 
@@ -5331,7 +5517,7 @@ void InnerWidget::refresh(bool toTop) {
 	} else if (_state == WidgetState::Filtered) {
 		if (_searchEmpty && !_searchEmpty->isHidden()) {
 			h = searchedOffset()
-				+ (_restrictedSearchActive
+				+ (restrictedSearchHeaderVisible()
 					? st::searchedBarHeight
 					: 0)
 				+ st::recentPeersEmptyHeightMin;

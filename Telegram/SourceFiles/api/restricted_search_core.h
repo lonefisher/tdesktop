@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 #include "api/restricted_search_merge.h"
+#include "api/restricted_search_progress.h"
 #include "api/restricted_search_schedule.h"
 #include "api/restricted_search_scope.h"
 #include <functional>
@@ -66,6 +67,8 @@ struct Events {
 	std::function<void(int, bool, int64_t)> prepared;
 	std::function<void(int, int64_t)> flood;
 	std::function<void(int, bool, Failure, int64_t)> page;
+	std::function<void(std::vector<Engine::Item>)> preview;
+	std::function<void(RestrictedSearch::Progress)> progress;
 };
 // Decoding may write the data model: invoke only after accepting the ticket.
 using Decode = std::function<Response()>;
@@ -134,6 +137,7 @@ public:
 				}
 			}
 		}
+		publishProgress();
 		arm(0);
 	}
 	void requestMore() {
@@ -149,6 +153,9 @@ public:
 		_sources.clear();
 		_engine.reset();
 		_wanted = false;
+		_previewSent = false;
+		_hasPublished = false;
+		_published = {};
 	}
 	void retry() {
 		if (!_token || cooldownLeft()) return;
@@ -227,6 +234,7 @@ private:
 		if (_events.prepared) _events.prepared(int(_sources.size()),
 			status == Scope::Preparation::Partial, _clock.now() - _started);
 		_candidates.end();
+		publishProgress();
 	}
 	void release(Source &source, bool cancelRequest) {
 		const auto ticket = std::exchange(source.request, Ticket(0));
@@ -261,8 +269,12 @@ private:
 			index ? Peer(0) : source.cursor.peer, source.cursor.msg);
 		if (!exhausted && (cursor == previous || !source.cursors.insert(cursor).second)) protocol = true;
 		source.cursor = next;
+		auto fed = items;
+		auto accepted = false;
 		if (protocol) _engine->fail(index, Failure::Protocol);
-		else (void)_engine->feed(index, std::move(items), exhausted);
+		else accepted = _engine->feed(index, std::move(items), exhausted);
+		if (!index && accepted) maybePreview(fed);
+		publishProgress();
 		arm(0);
 	}
 	void failed(int index, Error error) {
@@ -275,6 +287,7 @@ private:
 		} else {
 			fail(index, error.kind);
 		}
+		publishProgress();
 		arm(0);
 	}
 	void dispatch(int index) {
@@ -303,14 +316,91 @@ private:
 				failed(index, error);
 			});
 	}
+	bool supplementsPending() const {
+		if (!_prepared || !_engine) return true;
+		for (auto i = 1; i < int(_sources.size()); ++i) {
+			if (_sources[i].peer && !_engine->terminal(i)) return true;
+		}
+		return false;
+	}
+	std::vector<Engine::Item> previewItems(const std::vector<Engine::Item> &items) const {
+		auto result = std::vector<Engine::Item>();
+		auto peers = std::set<int64_t>();
+		for (const auto &item : items) {
+			if (_query.merge.onlyForwardable && !item.forwardable) continue;
+			if (_query.merge.uniquePerPeer && !peers.insert(item.position.peer).second) continue;
+			result.push_back(item);
+		}
+		return result;
+	}
+	void maybePreview(const std::vector<Engine::Item> &items) {
+		if (_previewSent || !_events.preview || !_token || !supplementsPending()) return;
+		auto visible = previewItems(items);
+		if (visible.empty()) return;
+		_previewSent = true;
+		auto callback = _events.preview;
+		const auto weak = std::weak_ptr<int>(_token);
+		callback(std::move(visible));
+		if (weak.expired()) return;
+	}
+	RestrictedSearch::Progress makeProgress() const {
+		auto progress = RestrictedSearch::Progress();
+		if (!_token || !_engine) return progress;
+		const auto wait = cooldownLeft();
+		if (!_prepared) {
+			progress.phase = wait
+				? RestrictedSearch::ProgressPhase::Blocked
+				: RestrictedSearch::ProgressPhase::Indeterminate;
+			if (wait) progress.block = RestrictedSearch::ProgressBlock::FloodWait;
+			progress.retryAfterMs = wait;
+			return progress;
+		}
+		auto total = 0;
+		auto done = 0;
+		auto live = false;
+		for (auto i = 1; i < int(_sources.size()); ++i) {
+			if (!_sources[i].peer) continue;
+			++total;
+			if (_engine->terminal(i)) ++done;
+			else live = true;
+		}
+		progress.completed = done;
+		progress.total = total;
+		progress.retryAfterMs = wait;
+		if (total == 0 || !live) return progress;
+		if (wait) {
+			progress.phase = RestrictedSearch::ProgressPhase::Blocked;
+			progress.block = RestrictedSearch::ProgressBlock::FloodWait;
+			return progress;
+		}
+		progress.phase = RestrictedSearch::ProgressPhase::Determinate;
+		return progress;
+	}
+	void publishProgress() {
+		if (!_events.progress || !_token) return;
+		auto next = makeProgress();
+		if (_hasPublished && next == _published) return;
+		_published = next;
+		_hasPublished = true;
+		auto callback = _events.progress;
+		const auto weak = std::weak_ptr<int>(_token);
+		callback(next);
+		if (weak.expired()) return;
+	}
 	void tick() {
 		if (!_token) return;
 		const auto weak = std::weak_ptr<int>(_token);
 		if (!_prepared && _wanted) prepare();
 		if (weak.expired()) return;
+		auto timedOut = false;
 		for (auto i = 0; i < int(_sources.size()); ++i) {
-			if (_sources[i].request && _sources[i].deadline.expired(_clock.now())) fail(i, Failure::Timeout);
+			if (_sources[i].request && _sources[i].deadline.expired(_clock.now())) {
+				fail(i, Failure::Timeout);
+				timedOut = true;
+			}
 		}
+		if (timedOut) publishProgress();
+		if (weak.expired()) return;
 		if (!_wanted) {
 			if (std::any_of(_sources.begin(), _sources.end(), [](const Source &s) { return bool(s.request); })) arm(25);
 			return;
@@ -327,6 +417,8 @@ private:
 			static_cast<Engine::Page&>(page) = _engine->takePage();
 			page.cooldownLeft = cooldownLeft();
 			_wanted = false;
+			publishProgress();
+			if (weak.expired()) return;
 			arm(25);
 			if (_events.page) _events.page(page.loadedCount, page.hasMore, page.error, _clock.now() - _started);
 			auto callback = _done;
@@ -354,6 +446,8 @@ private:
 	Ticket _nextTicket = 0;
 	int64_t _started = 0;
 	bool _wanted = false, _prepared = false;
+	bool _previewSent = false, _hasPublished = false;
 	Failure _prepError = Failure::None;
+	RestrictedSearch::Progress _published;
 };
 } // namespace Api::RestrictedSearchCore
