@@ -89,6 +89,7 @@ void manyCandidatesFloodRecovery();
 void networkRetryAndDecodeReentrancy();
 void synchronousCancellation();
 void officialPreviewProgressAndPace();
+void activeChatsBeforeColdOnes();
 int main() {
 	try {
 		for (const auto &[name, run] : std::vector<std::pair<const char*, void(*)()>>{
@@ -98,10 +99,11 @@ int main() {
 			{"type matrix",typeMatrix},{"preparation signals/generation",preparationSignalsAndGeneration},
 			{"106 candidates flood recovery",manyCandidatesFloodRecovery},{"network retry/decode cancellation",networkRetryAndDecodeReentrancy},
 			{"synchronous dispatch cancellation",synchronousCancellation},
-			{"official preview, progress and pace",officialPreviewProgressAndPace}}) {
+			{"official preview, progress and pace",officialPreviewProgressAndPace},
+			{"active chats before cold ones",activeChatsBeforeColdOnes}}) {
 			run(); std::cout << "PASS: " << name << '\n';
 		}
-		std::cout << "production core: 14 scenarios passed\n"; return 0;
+		std::cout << "production core: 15 scenarios passed\n"; return 0;
 	}
 	catch (const std::exception &e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }
 }
@@ -316,8 +318,9 @@ void officialPreviewProgressAndPace() {
 	std::vector<C::Page> pages;
 	C::Events events;
 	events.preview = [&](std::vector<C::Engine::Item> items) {
-		check(items.size() == 1 && items[0].position.peer == 9, "official preview item");
 		++previews;
+		if (previewAt >= 0) return;
+		check(items.size() == 1 && items[0].position.peer == 9, "official preview item");
 		previewAt = clock.now();
 	};
 	events.progress = [&](RestrictedSearch::Progress state) {
@@ -375,7 +378,7 @@ void officialPreviewProgressAndPace() {
 	check(!progress.empty()
 		&& progress.back().phase == RestrictedSearch::ProgressPhase::Hidden,
 		"progress hides when enhanced search finishes");
-	check(previews == 1, "official preview is not repeated");
+	check(previews == 1 + count, "official preview once, then each supplement hit");
 	core.cancel();
 	const auto previewsAfterCancel = previews;
 	const auto pagesAfterCancel = pages.size();
@@ -425,6 +428,68 @@ void officialPreviewProgressAndPace() {
 		<< " sources=" << count
 		<< " interval_ms=" << RestrictedSearch::AccountSchedule::kSendInterval
 		<< " early_supplements=" << supplementsAtStart
+		<< '\n';
+}
+void activeChatsBeforeColdOnes() {
+	Clock clock;
+	Candidates candidates;
+	Transport transport;
+	auto add = [&](C::Peer peer, int64_t activity, bool knownEmpty) {
+		auto row = candidate(peer);
+		row.activity = activity;
+		row.knownEmpty = knownEmpty;
+		candidates.facts.candidates.push_back(row);
+	};
+	add(1, 1, false);
+	add(2, 1, false);
+	add(3, 100, false);
+	add(4, 1000, true);
+	auto hitAt = int64_t(-1);
+	C::Events events;
+	events.preview = [&](std::vector<C::Engine::Item> items) {
+		if (hitAt < 0) {
+			for (const auto &item : items) {
+				if (item.position.peer == 3) hitAt = clock.now();
+			}
+		}
+	};
+	C::Coordinator core(
+		transport,
+		clock,
+		candidates,
+		std::make_shared<C::Account>(),
+		events);
+	core.start({}, [](C::Page) {});
+	clock.advance(0);
+	check(transport.sent.size() == 2 && transport.sent[1].request.peer == 3,
+		"hottest non-empty chat is requested first");
+	for (const auto &sent : transport.sent) {
+		check(sent.request.peer != 4, "known-empty chat is not requested");
+	}
+	transport.reply(0, end());
+	transport.reply(1, end({ message(9000, 3, 7) }));
+	check(hitAt == 0, "hot chat hit appears when that request returns");
+	auto seen = std::set<C::Peer>();
+	for (auto guard = 0; seen.size() < 3 && guard < 20; ++guard) {
+		for (const auto &sent : transport.sent) {
+			if (sent.request.peer) seen.insert(sent.request.peer);
+		}
+		if (seen.size() == 3) break;
+		clock.advance(clock.now() + RestrictedSearch::AccountSchedule::kSendInterval);
+	}
+	check((seen == std::set<C::Peer>{ 1, 2, 3 }), "empty chat stays unsent");
+	auto supplements = 0;
+	for (const auto &sent : transport.sent) {
+		if (sent.request.peer) ++supplements;
+	}
+	check(supplements == 3 && transport.sent.size() == 4,
+		"request count drops by the skipped empty chat");
+	constexpr auto kLegacyFirstHit = 2 * RestrictedSearch::AccountSchedule::kSendInterval;
+	check(hitAt < kLegacyFirstHit, "active order beats peer-id order");
+	std::cout << "legacy_first_hit_ms=" << kLegacyFirstHit
+		<< " activity_first_hit_ms=" << hitAt
+		<< " legacy_supplement_requests=4"
+		<< " activity_supplement_requests=" << supplements
 		<< '\n';
 }
 void synchronousCancellation() {

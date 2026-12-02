@@ -190,16 +190,24 @@ private:
 	void requestFull(Core::Peer id) override { _session->api().requestFullPeer(peer(id)); }
 	Core::Snapshot snapshot(const Core::Query &query) override {
 		auto result = Core::Snapshot();
-		auto add = [&](not_null<PeerData*> p, Scope::Candidate facts) {
+		auto add = [&](not_null<PeerData*> p, Scope::Candidate facts, History *history) {
 			facts.kind = PeerKind(p);
 			facts.restricted = RestrictedState(p);
-			result.candidates.push_back({ p->id.value, facts });
+			const auto knownEmpty = history
+				&& history->chatListMessageKnown()
+				&& !history->chatListMessage();
+			result.candidates.push_back({
+				p->id.value,
+				facts,
+				history ? int64_t(history->chatListTimeId()) : int64_t(0),
+				knownEmpty,
+			});
 		};
 		if (query.community) {
 			const auto community = peer(query.community)->asChannel();
 			if (const auto info = community->communityInfo()) {
 				for (const auto &linked : info->linkedPeers()) {
-					add(linked.peer, { .origin = Scope::Origin::ExplicitCommunityLink, .canViewHistory = linked.canViewHistory });
+					add(linked.peer, { .origin = Scope::Origin::ExplicitCommunityLink, .canViewHistory = linked.canViewHistory }, _session->data().historyLoaded(linked.peer));
 				}
 			} else result.ready = false;
 		} else {
@@ -219,7 +227,7 @@ private:
 						.community = channel && channel->isCommunity(),
 						.haveLeft = channel && channel->haveLeft(),
 						.forbidden = channel && channel->isForbidden(),
-					});
+					}, history);
 					if (channel && channel->isCommunity()) {
 						result.fullPeers.push_back(channel->id.value);
 						if (const auto info = channel->communityInfo()) {
@@ -230,7 +238,7 @@ private:
 									.folderId = member->folder() ? member->folder()->id() : 0,
 									.folderKnown = true,
 									.joined = Data::CommunityChatJoined(member),
-								});
+								}, member);
 							}
 						} else result.ready = false;
 					}

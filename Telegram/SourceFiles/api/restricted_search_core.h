@@ -40,7 +40,12 @@ struct Query {
 	int64_t officialDelay = 0;
 	int64_t supplementDelay = 0;
 };
-struct Candidate { Peer peer = 0; Scope::Candidate facts; };
+struct Candidate {
+	Peer peer = 0;
+	Scope::Candidate facts;
+	int64_t activity = 0;
+	bool knownEmpty = false;
+};
 struct Snapshot {
 	bool ready = true;
 	std::vector<Candidate> candidates;
@@ -205,22 +210,38 @@ private:
 			askFull(_query.community);
 		}
 		for (const auto peer : snapshot.fullPeers) askFull(peer);
-		auto peers = std::map<Peer, Scope::RestrictedState>();
+		struct Slot {
+			Scope::RestrictedState state = Scope::RestrictedState::Unknown;
+			int64_t activity = 0;
+			bool knownEmpty = true;
+			bool any = false;
+		};
+		auto peers = std::map<Peer, Slot>();
 		for (const auto &candidate : snapshot.candidates) {
 			const auto &facts = candidate.facts;
 			if (bool(_query.community) != (facts.origin == Scope::Origin::ExplicitCommunityLink)) continue;
 			if (!Scope::candidateAllowed(facts, folders, _query.type)) continue;
-			peers[candidate.peer] = facts.restricted;
+			auto &slot = peers[candidate.peer];
+			slot.state = facts.restricted;
+			slot.activity = std::max(slot.activity, candidate.activity);
+			slot.knownEmpty = slot.any
+				? (slot.knownEmpty && candidate.knownEmpty)
+				: candidate.knownEmpty;
+			slot.any = true;
 		}
-		for (const auto &[peer, restricted] : peers) {
-			if (Scope::needsFullPeer(restricted)) { askFull(peer); ready = false; }
+		for (const auto &[peer, slot] : peers) {
+			if (Scope::needsFullPeer(slot.state)) { askFull(peer); ready = false; }
 		}
 		if (!_fullPending.empty()) ready = false;
 		const auto status = Scope::preparation(ready,
 			_clock.now() >= _started + kDeadline, _prepError != Failure::None);
 		if (status == Scope::Preparation::Wait) return;
-		for (const auto &[peer, restricted] : peers) {
-			if (!Scope::searchable(restricted)) continue;
+		auto scheduling = std::vector<Scope::SchedulePeer>();
+		for (const auto &[peer, slot] : peers) {
+			if (!Scope::searchable(slot.state)) continue;
+			scheduling.push_back({ peer, slot.activity, slot.knownEmpty });
+		}
+		for (const auto peer : Scope::scheduleSupplementPeers(scheduling)) {
 			_sources.emplace_back();
 			_sources.back().peer = peer;
 			_engine->addSource();
@@ -273,7 +294,8 @@ private:
 		auto accepted = false;
 		if (protocol) _engine->fail(index, Failure::Protocol);
 		else accepted = _engine->feed(index, std::move(items), exhausted);
-		if (!index && accepted) maybePreview(fed);
+		if (accepted && !index) maybePreview(fed);
+		else if (accepted) maybeSupplementPreview(fed);
 		publishProgress();
 		arm(0);
 	}
@@ -338,6 +360,15 @@ private:
 		auto visible = previewItems(items);
 		if (visible.empty()) return;
 		_previewSent = true;
+		auto callback = _events.preview;
+		const auto weak = std::weak_ptr<int>(_token);
+		callback(std::move(visible));
+		if (weak.expired()) return;
+	}
+	void maybeSupplementPreview(const std::vector<Engine::Item> &items) {
+		if (!_events.preview || !_token) return;
+		auto visible = previewItems(items);
+		if (visible.empty()) return;
 		auto callback = _events.preview;
 		const auto weak = std::weak_ptr<int>(_token);
 		callback(std::move(visible));

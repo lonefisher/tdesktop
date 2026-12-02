@@ -8,6 +8,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include <algorithm>
+#include <cstdint>
+#include <map>
 #include <vector>
 
 // Pure candidate and preparation policy for restricted global search.
@@ -144,6 +146,65 @@ inline bool needsFullPeer(RestrictedState state) {
 
 inline bool searchable(RestrictedState state) {
 	return state == RestrictedState::Restricted;
+}
+
+struct SchedulePeer {
+	uint64_t peer = 0;
+	int64_t activity = 0;
+	bool knownEmpty = false;
+};
+
+[[nodiscard]] inline std::vector<uint64_t> scheduleSupplementPeers(
+		const std::vector<SchedulePeer> &peers) {
+	struct Slot {
+		int64_t activity = 0;
+		bool knownEmpty = true;
+		bool any = false;
+	};
+	auto slots = std::map<uint64_t, Slot>();
+	for (const auto &peer : peers) {
+		auto &slot = slots[peer.peer];
+		slot.activity = std::max(slot.activity, peer.activity);
+		slot.knownEmpty = slot.any
+			? (slot.knownEmpty && peer.knownEmpty)
+			: peer.knownEmpty;
+		slot.any = true;
+	}
+	auto ordered = std::vector<SchedulePeer>();
+	ordered.reserve(slots.size());
+	for (const auto &[peer, slot] : slots) {
+		if (!slot.knownEmpty) {
+			ordered.push_back({ peer, slot.activity, false });
+		}
+	}
+	std::sort(ordered.begin(), ordered.end(), [](
+			const SchedulePeer &a,
+			const SchedulePeer &b) {
+		if (a.activity != b.activity) {
+			return a.activity > b.activity;
+		}
+		return a.peer < b.peer;
+	});
+	auto result = std::vector<uint64_t>();
+	result.reserve(ordered.size());
+	for (const auto &peer : ordered) {
+		result.push_back(peer.peer);
+	}
+	return result;
+}
+
+[[nodiscard]] inline std::vector<uint64_t> legacySupplementPeers(
+		const std::vector<SchedulePeer> &peers) {
+	auto ids = std::map<uint64_t, bool>();
+	for (const auto &peer : peers) {
+		ids.emplace(peer.peer, true);
+	}
+	auto result = std::vector<uint64_t>();
+	result.reserve(ids.size());
+	for (const auto &entry : ids) {
+		result.push_back(entry.first);
+	}
+	return result;
 }
 
 inline Preparation preparation(
