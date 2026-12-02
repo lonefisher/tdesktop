@@ -5264,7 +5264,7 @@ void InnerWidget::mergeRestrictedSearchPositions(
 			[=] {
 				const auto it = ranges::find(
 					_searchResults,
-					item.get(),
+					item,
 					[](const auto &row) { return row->item().get(); });
 				if (it != _searchResults.end()) {
 					repaintSearchResult(int(it - _searchResults.begin()));
