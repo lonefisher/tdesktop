@@ -1,3 +1,4 @@
+#include "api/restricted_search_progress.h"
 #include "dialogs/restricted_search_pending.h"
 
 #include <cassert>
@@ -36,4 +37,35 @@ int main() {
 	assert(pending.pending());
 	assert(pending.finishPage(5));
 	assert(!pending.pending());
+
+	pending.begin(7);
+	assert(pending.current(7));
+	assert(!pending.current(6));
+	assert(!pending.current(0));
+	pending.cancel(8);
+	assert(pending.current(8));
+	assert(!pending.pending());
+	assert(!pending.finishPage(7));
+
+	const auto merged = RestrictedSearch::MergePreviewKeys(
+		{ { 100, 1, 1 }, { 80, 1, 2 } },
+		{ { 100, 1, 1 }, { 120, 2, 5 }, { 90, 3, 1 } });
+	assert(merged.size() == 4);
+	assert((merged[0] == RestrictedSearch::PreviewKey{ 120, 2, 5 }));
+	assert((merged[1] == RestrictedSearch::PreviewKey{ 100, 1, 1 }));
+	assert((merged[2] == RestrictedSearch::PreviewKey{ 90, 3, 1 }));
+	assert((merged[3] == RestrictedSearch::PreviewKey{ 80, 1, 2 }));
+
+	auto blocked = RestrictedSearch::Progress();
+	blocked.phase = RestrictedSearch::ProgressPhase::Blocked;
+	blocked.completed = 1;
+	blocked.total = 4;
+	blocked.block = RestrictedSearch::ProgressBlock::FloodWait;
+	assert(blocked.barVisible());
+	assert(blocked.percent() == 25);
+	auto unknown = RestrictedSearch::Progress();
+	unknown.phase = RestrictedSearch::ProgressPhase::Indeterminate;
+	assert(unknown.barVisible());
+	assert(unknown.percent() == -1);
+	assert(!RestrictedSearch::Progress().barVisible());
 }

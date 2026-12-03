@@ -2917,6 +2917,27 @@ void Suggestions::requestSearchList(not_null<SearchList*> search) {
 			} else {
 				updateSearchListVisibleRange(search);
 			}
+		}), crl::guard(this, [=](std::vector<Data::MessagePosition> positions) {
+			if (generation != search->generation) {
+				return;
+			}
+			search->content->restrictedSearchPreview(
+				generation,
+				positions,
+				false);
+			if (search == _channelsPosts.get()) {
+				_channelsLoading = false;
+				_channelsHasPosts = true;
+				updateChannelsPostsVisibleRange();
+			} else {
+				updateSearchListVisibleRange(search);
+			}
+		}), crl::guard(this, [=](
+				Api::RestrictedGlobalSearchCoordinator::Progress progress) {
+			if (generation != search->generation) {
+				return;
+			}
+			search->content->restrictedSearchProgress(generation, progress);
 		}));
 		return;
 	}

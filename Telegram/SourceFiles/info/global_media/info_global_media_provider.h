@@ -45,6 +45,7 @@ struct GlobalMediaSliceSnapshot {
 	std::vector<Data::MessagePosition> positions;
 	Api::RestrictedGlobalSearchCoordinator::ErrorKind error
 		= Api::RestrictedGlobalSearchCoordinator::ErrorKind::None;
+	Api::RestrictedGlobalSearchCoordinator::Progress progress;
 };
 
 class GlobalMediaSlice final {
@@ -114,6 +115,8 @@ public:
 	[[nodiscard]] bool restrictedSearchRetryable() const;
 	[[nodiscard]] std::optional<int> restrictedSearchLoadedCount() const;
 	[[nodiscard]] crl::time restrictedSearchCooldown() const;
+	[[nodiscard]] auto restrictedSearchProgress() const
+		-> Api::RestrictedGlobalSearchCoordinator::Progress;
 	void retryRestrictedSearch();
 
 	std::vector<Media::ListSection> fillSections(
@@ -243,10 +246,25 @@ private:
 		uint64 generation,
 		Fn<void()> loaded);
 	void startRestrictedSearch(const QString &query, uint64 generation);
+	void restrictedSearchPreview(
+		QString query,
+		uint64 generation,
+		const std::vector<Data::MessagePosition> &positions);
+	void restrictedSearchProgress(
+		QString query,
+		uint64 generation,
+		Api::RestrictedGlobalSearchCoordinator::Progress progress);
 	void restrictedSearchPage(
 		QString query,
 		uint64 generation,
 		Api::RestrictedGlobalSearchCoordinator::Page page);
+	void publishRestrictedSnapshot(
+		const QString &query,
+		uint64 generation,
+		bool hasMore,
+		std::optional<int> exactTotal,
+		int loadedCount,
+		Api::RestrictedGlobalSearchCoordinator::ErrorKind error);
 	[[nodiscard]] std::optional<GlobalMediaSliceSnapshot> makeSnapshot(
 		const SliceUpdate &update) const;
 
@@ -266,7 +284,10 @@ private:
 		_restrictedSearch;
 	bool _restrictedSearchPartial = false;
 	bool _restrictedSearchFirstPage = true;
+	bool _restrictedSearchPreviewShown = false;
 	bool _restrictedSearchPending = false;
+	Api::RestrictedGlobalSearchCoordinator::Progress
+		_restrictedSearchProgress;
 	bool _restrictedSearchPagePending = false;
 	bool _restrictedSearchHasMore = true;
 	crl::time _restrictedSearchRetryAfter = 0;

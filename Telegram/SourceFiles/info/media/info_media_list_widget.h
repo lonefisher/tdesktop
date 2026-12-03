@@ -97,6 +97,8 @@ public:
 	[[nodiscard]] bool globalMediaRestrictedSearchRetryable() const;
 	[[nodiscard]] std::optional<int> globalMediaRestrictedSearchLoadedCount() const;
 	[[nodiscard]] crl::time globalMediaRestrictedSearchCooldown() const;
+	[[nodiscard]] auto globalMediaRestrictedSearchProgress() const
+		-> Api::RestrictedGlobalSearchCoordinator::Progress;
 	void retryGlobalMediaRestrictedSearch();
 	void setGlobalMediaEmbeddedViewport();
 	rpl::producer<SelectedItems> selectedListValue() const;

@@ -448,6 +448,14 @@ crl::time ListWidget::globalMediaRestrictedSearchCooldown() const {
 	return provider ? provider->restrictedSearchCooldown() : crl::time(0);
 }
 
+auto ListWidget::globalMediaRestrictedSearchProgress() const
+-> Api::RestrictedGlobalSearchCoordinator::Progress {
+	const auto provider = globalMediaProvider();
+	return provider
+		? provider->restrictedSearchProgress()
+		: Api::RestrictedGlobalSearchCoordinator::Progress();
+}
+
 void ListWidget::retryGlobalMediaRestrictedSearch() {
 	if (const auto provider = globalMediaProvider()) {
 		provider->retryRestrictedSearch();

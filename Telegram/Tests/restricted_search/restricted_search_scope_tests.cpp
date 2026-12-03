@@ -7,8 +7,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "api/restricted_search_scope.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace Scope = Api::RestrictedSearchScope;
@@ -115,6 +117,32 @@ void mockCandidatePreparationMatchesOracle() {
 	assert(groupsOnly.needsFullPeer);
 }
 
+void activityOrderBeatsPeerIdOrder() {
+	constexpr auto kInterval = int64_t(300);
+	const auto peers = std::vector<Scope::SchedulePeer>{
+		{ 1, 1, false },
+		{ 2, 1, false },
+		{ 3, 100, false },
+		{ 4, 1000, true },
+	};
+	const auto legacy = Scope::legacySupplementPeers(peers);
+	const auto scheduled = Scope::scheduleSupplementPeers(peers);
+	assert((legacy == std::vector<uint64_t>{ 1, 2, 3, 4 }));
+	assert((scheduled == std::vector<uint64_t>{ 3, 1, 2 }));
+	const auto indexOf = [](const std::vector<uint64_t> &order, uint64_t peer) {
+		const auto found = std::find(order.begin(), order.end(), peer);
+		assert(found != order.end());
+		return int(found - order.begin());
+	};
+	const auto legacyHit = indexOf(legacy, 3) * kInterval;
+	const auto scheduledHit = indexOf(scheduled, 3) * kInterval;
+	assert(legacyHit == 600);
+	assert(scheduledHit == 0);
+	assert(scheduledHit < legacyHit);
+	assert(scheduled.size() < legacy.size());
+	assert(std::find(scheduled.begin(), scheduled.end(), 4) == scheduled.end());
+}
+
 void preparationReadinessAndTimeout() {
 	assert(Scope::needsFullPeer(Scope::RestrictedState::Unknown));
 	assert(!Scope::needsFullPeer(Scope::RestrictedState::Restricted));
@@ -133,5 +161,6 @@ int main() {
 	scopeFolderScenarios();
 	typePolicyMatchesOracle();
 	mockCandidatePreparationMatchesOracle();
+	activityOrderBeatsPeerIdOrder();
 	preparationReadinessAndTimeout();
 }

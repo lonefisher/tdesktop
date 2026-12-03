@@ -27,6 +27,20 @@ namespace Api {
 namespace {
 namespace Core = RestrictedSearchCore;
 namespace Scope = RestrictedSearchScope;
+std::vector<Data::MessagePosition> PositionsFrom(
+		const std::vector<RestrictedSearch::Position> &items) {
+	auto result = std::vector<Data::MessagePosition>();
+	result.reserve(items.size());
+	for (const auto &position : items) {
+		result.push_back({
+			FullMsgId(
+				PeerId(PeerIdHelper(uint64(position.peer))),
+				MsgId(position.msg)),
+			TimeId(position.date),
+		});
+	}
+	return result;
+}
 std::map<Main::Session*, std::shared_ptr<Core::Account>> Accounts;
 std::shared_ptr<Core::Account> Account(not_null<Main::Session*> session) {
 	const auto found = Accounts.find(session);
@@ -105,17 +119,32 @@ public:
 		.page = [](int loaded, bool more, Core::Failure error, int64_t elapsed) {
 			LOG(("RestrictedSearch: page loaded=%1 has_more=%2 error=%3 elapsed_ms=%4").arg(loaded).arg(more).arg(int(error)).arg(elapsed));
 		},
+		.preview = [this](std::vector<Core::Engine::Item> items) {
+			if (!_preview) return;
+			auto positions = std::vector<RestrictedSearch::Position>();
+			positions.reserve(items.size());
+			for (const auto &item : items) {
+				positions.push_back(item.position);
+			}
+			_preview(PositionsFrom(positions));
+		},
+		.progress = [this](RestrictedSearch::Progress progress) {
+			if (_progress) _progress(std::move(progress));
+		},
 	}) {
 	}
 	~Impl() { _core.cancel(); _alive.reset(); }
-	void start(Query query, Fn<void(Page)> done) {
+	void start(
+			Query query,
+			Fn<void(Page)> done,
+			Fn<void(std::vector<Data::MessagePosition>)> preview,
+			Fn<void(RestrictedSearch::Progress)> progress) {
 		_query = std::move(query);
+		_preview = std::move(preview);
+		_progress = std::move(progress);
 		_core.start(CoreQuery(_query), [done = std::move(done)](Core::Page source) mutable {
 			auto page = Page();
-			for (const auto &position : source.items) {
-				page.messageIds.push_back({
-					FullMsgId(PeerId(PeerIdHelper(uint64(position.peer))), MsgId(position.msg)), TimeId(position.date) });
-			}
+			page.messageIds = PositionsFrom(source.items);
 			page.hasMore = source.hasMore;
 			page.coverage = source.coverage == Core::Engine::Coverage::Partial ? Coverage::Partial : Coverage::Complete;
 			page.loadedCount = source.loadedCount;
@@ -161,16 +190,24 @@ private:
 	void requestFull(Core::Peer id) override { _session->api().requestFullPeer(peer(id)); }
 	Core::Snapshot snapshot(const Core::Query &query) override {
 		auto result = Core::Snapshot();
-		auto add = [&](not_null<PeerData*> p, Scope::Candidate facts) {
+		auto add = [&](not_null<PeerData*> p, Scope::Candidate facts, History *history) {
 			facts.kind = PeerKind(p);
 			facts.restricted = RestrictedState(p);
-			result.candidates.push_back({ p->id.value, facts });
+			const auto knownEmpty = history
+				&& history->chatListMessageKnown()
+				&& !history->chatListMessage();
+			result.candidates.push_back({
+				p->id.value,
+				facts,
+				history ? int64_t(history->chatListTimeId()) : int64_t(0),
+				knownEmpty,
+			});
 		};
 		if (query.community) {
 			const auto community = peer(query.community)->asChannel();
 			if (const auto info = community->communityInfo()) {
 				for (const auto &linked : info->linkedPeers()) {
-					add(linked.peer, { .origin = Scope::Origin::ExplicitCommunityLink, .canViewHistory = linked.canViewHistory });
+					add(linked.peer, { .origin = Scope::Origin::ExplicitCommunityLink, .canViewHistory = linked.canViewHistory }, _session->data().historyLoaded(linked.peer));
 				}
 			} else result.ready = false;
 		} else {
@@ -190,7 +227,7 @@ private:
 						.community = channel && channel->isCommunity(),
 						.haveLeft = channel && channel->haveLeft(),
 						.forbidden = channel && channel->isForbidden(),
-					});
+					}, history);
 					if (channel && channel->isCommunity()) {
 						result.fullPeers.push_back(channel->id.value);
 						if (const auto info = channel->communityInfo()) {
@@ -201,7 +238,7 @@ private:
 									.folderId = member->folder() ? member->folder()->id() : 0,
 									.folderKnown = true,
 									.joined = Data::CommunityChatJoined(member),
-								});
+								}, member);
 							}
 						} else result.ready = false;
 					}
@@ -300,6 +337,8 @@ private:
 	std::shared_ptr<int> _alive = std::make_shared<int>(0);
 	std::map<Core::Ticket, mtpRequestId> _requests;
 	Query _query;
+	Fn<void(std::vector<Data::MessagePosition>)> _preview;
+	Fn<void(RestrictedSearch::Progress)> _progress;
 	Core::Coordinator _core;
 };
 
@@ -307,7 +346,17 @@ RestrictedGlobalSearchCoordinator::RestrictedGlobalSearchCoordinator(not_null<Ma
 : _impl(std::make_unique<Impl>(session)) {
 }
 RestrictedGlobalSearchCoordinator::~RestrictedGlobalSearchCoordinator() = default;
-void RestrictedGlobalSearchCoordinator::start(Query query, Fn<void(Page)> done) { _impl->start(std::move(query), std::move(done)); }
+void RestrictedGlobalSearchCoordinator::start(
+		Query query,
+		Fn<void(Page)> done,
+		Fn<void(std::vector<Data::MessagePosition>)> preview,
+		Fn<void(Progress)> progress) {
+	_impl->start(
+		std::move(query),
+		std::move(done),
+		std::move(preview),
+		std::move(progress));
+}
 void RestrictedGlobalSearchCoordinator::requestMore() { _impl->more(); }
 void RestrictedGlobalSearchCoordinator::cancel() { _impl->cancelSearch(); }
 void RestrictedGlobalSearchCoordinator::retry() { _impl->retry(); }

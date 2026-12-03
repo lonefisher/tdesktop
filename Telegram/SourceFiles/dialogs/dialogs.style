@@ -811,6 +811,7 @@ dialogsStoriesTooltip: ImportantTooltip(defaultImportantTooltip) {
 dialogsStoriesTooltipLabel: defaultImportantTooltipLabel;
 dialogsStoriesTooltipMaxWidth: 200px;
 searchedBarHeight: 28px;
+dialogsSearchProgress: 3px;
 searchedBarFont: normalFont;
 searchedBarPosition: point(14px, 5px);
 searchedBarLabel: FlatLabel(defaultFlatLabel) {

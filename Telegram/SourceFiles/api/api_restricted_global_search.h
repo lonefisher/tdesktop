@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "api/restricted_search_progress.h"
 #include "data/data_messages.h"
 #include "mtproto/sender.h"
 #include <crl/crl_time.h>
@@ -65,6 +66,8 @@ public:
 		crl::time retryAfter = 0;
 	};
 
+	using Progress = RestrictedSearch::Progress;
+
 	explicit RestrictedGlobalSearchCoordinator(
 		not_null<Main::Session*> session);
 	RestrictedGlobalSearchCoordinator(
@@ -72,7 +75,11 @@ public:
 	RestrictedGlobalSearchCoordinator &operator=(
 		const RestrictedGlobalSearchCoordinator &other) = delete;
 	~RestrictedGlobalSearchCoordinator();
-	void start(Query query, Fn<void(Page)> done);
+	void start(
+		Query query,
+		Fn<void(Page)> done,
+		Fn<void(std::vector<Data::MessagePosition>)> preview = nullptr,
+		Fn<void(Progress)> progress = nullptr);
 	void requestMore();
 	void cancel();
 	void retry();
