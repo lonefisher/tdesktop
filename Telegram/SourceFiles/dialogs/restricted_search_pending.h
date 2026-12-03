@@ -38,6 +38,10 @@ public:
 		return _pending;
 	}
 
+	[[nodiscard]] bool current(std::uint64_t generation) const {
+		return generation != 0 && generation == _generation;
+	}
+
 	[[nodiscard]] RestrictedSearchEmptyState emptyState(bool incomplete) const {
 		return _pending
 			? RestrictedSearchEmptyState::Pending

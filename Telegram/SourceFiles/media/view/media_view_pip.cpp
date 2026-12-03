@@ -7,39 +7,40 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "media/view/media_view_pip.h"
 
-#include "media/streaming/media_streaming_player.h"
-#include "media/streaming/media_streaming_document.h"
+#include "base/platform/base_platform_info.h"
+#include "base/power_save_blocker.h"
+#include "core/application.h"
 #include "media/streaming/media_streaming_rtx_vsr.h"
-#include "media/streaming/media_streaming_utility.h"
-#include "media/view/media_view_playback_progress.h"
-#include "media/view/media_view_pip_opengl.h"
-#include "media/view/media_view_pip_raster.h"
-#include "media/view/media_view_pip_rhi.h"
-#include "media/audio/media_audio.h"
 #include "data/data_document.h"
 #include "data/data_document_media.h"
 #include "data/data_file_origin.h"
-#include "data/data_session.h"
 #include "data/data_media_rotation.h"
+#include "data/data_session.h"
 #include "main/main_account.h"
 #include "main/main_session.h"
-#include "core/application.h"
-#include "base/platform/base_platform_info.h"
-#include "base/power_save_blocker.h"
+#include "media/audio/media_audio.h"
+#include "media/streaming/media_streaming_document.h"
+#include "media/streaming/media_streaming_player.h"
+#include "media/streaming/media_streaming_utility.h"
+#include "media/view/media_view_pip_opengl.h"
+#include "media/view/media_view_pip_raster.h"
+#include "media/view/media_view_pip_rhi.h"
+#include "media/view/media_view_playback_progress.h"
+#include "ui/gl/gl_detection.h"
+#include "ui/gl/gl_surface.h"
 #include "ui/platform/ui_platform_utility.h"
 #include "ui/platform/ui_platform_window_title.h"
-#include "ui/widgets/buttons.h"
-#include "ui/wrap/fade_wrap.h"
-#include "ui/widgets/shadow.h"
 #include "ui/text/format_values.h"
-#include "ui/gl/gl_surface.h"
-#include "ui/gl/gl_detection.h"
+#include "ui/widgets/buttons.h"
+#include "ui/widgets/shadow.h"
+#include "ui/wrap/fade_wrap.h"
 #include "ui/painter.h"
 #include "ui/ui_utility.h"
 #include "window/window_controller.h"
+
+#include "styles/style_media_view.h"
 #include "styles/style_widgets.h"
 #include "styles/style_window.h"
-#include "styles/style_media_view.h"
 
 #include <QtGui/QWindow>
 #include <QtGui/QScreen>
@@ -1433,6 +1434,10 @@ Ui::GL::ChosenRenderer Pip::chooseRenderer(
 }
 
 void Pip::paint(not_null<Renderer*> renderer) const {
+	if (!canUseVideoFrame()) {
+		Streaming::RtxHdrReleaseWindow(
+			quintptr(_panel.widget()->window()->winId()));
+	}
 	const auto controlsShown = _controlsShown.value(
 		(_over != OverState::None) ? 1. : 0.);
 	auto geometry = ContentGeometry{
@@ -1773,18 +1778,64 @@ QImage Pip::videoFrame(const FrameRequest &request) const {
 	return _instance->frame(request);
 }
 
-Streaming::FrameWithInfo Pip::videoFrameWithInfo() const {
+Streaming::FrameWithInfo Pip::videoFrameWithInfo(
+		Streaming::RtxVsrPath path) const {
 	Expects(canUseVideoFrame());
 
 	auto info = _instance->frameWithInfo();
-	if (!Streaming::RtxVideoSuperResolutionEnabled()) {
-		return info;
-	}
-	const auto ratio = style::DevicePixelRatio();
-	auto target = _panel.inner().size() * ratio;
+	const auto ratio = std::max(
+		float64(_panel.widget()->devicePixelRatioF()),
+		float64(style::DevicePixelRatio()));
+	auto target = QSize(
+		int(std::ceil(_panel.inner().width() * ratio)),
+		int(std::ceil(_panel.inner().height() * ratio)));
 	const auto rotation = (_rotation + _instance->info().video.rotation) % 360;
 	target = Streaming::RtxUnrotatedTarget(target, rotation);
-	return Streaming::WithRtxSuperResolution(std::move(info), target);
+	auto request = Streaming::RtxEnhanceRequest{
+		.targetPixels = target,
+		.videoTag = quint64(reinterpret_cast<quintptr>(&*_instance)),
+		.rotation = rotation,
+		.path = path,
+	};
+#if defined Q_OS_WIN
+	const auto host = _panel.widget()->window();
+	const auto panel = _panel.widget();
+	const auto inner = _panel.inner();
+	const auto logical = QRect(
+		panel->mapTo(host, inner.topLeft()),
+		inner.size());
+	request.windowId = quintptr(host->winId());
+	request.videoScreenPx = Streaming::RtxScreenRect(
+		request.windowId,
+		logical,
+		host->devicePixelRatioF());
+	const auto shown = _controlsShown.value(
+		(_over != OverState::None) ? 1. : 0.);
+	if (shown > 0.02) {
+		auto holes = QRegion();
+		const auto add = [&](QRect rect) {
+			if (!rect.isEmpty()) {
+				holes += rect;
+			}
+		};
+		add(_close.area);
+		add(_enlarge.area);
+		add(_play.icon);
+		add(_playback.area);
+		add(_volumeToggle.area);
+		add(_volumeController.area);
+		const auto origin = panel->mapTo(host, QPoint());
+		auto screenHoles = QRegion();
+		for (const auto &rect : holes) {
+			screenHoles += Streaming::RtxScreenRect(
+				request.windowId,
+				rect.translated(origin),
+				host->devicePixelRatioF());
+		}
+		request.controlHoles = screenHoles;
+	}
+#endif // Q_OS_WIN
+	return Streaming::WithRtxEnhanced(std::move(info), request);
 }
 
 QImage Pip::staticContent() const {

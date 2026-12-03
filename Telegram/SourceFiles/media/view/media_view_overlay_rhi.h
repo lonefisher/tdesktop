@@ -8,9 +8,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "media/view/media_view_overlay_renderer.h"
-#include "ui/rhi/rhi_renderer.h"
 #include "ui/rhi/rhi_image.h"
-#ifdef Q_OS_MAC
+#include "ui/rhi/rhi_renderer.h"
+#ifdef Q_OS_MACOS
 #include "media/view/media_view_metal_texture.h"
 #endif
 
@@ -151,6 +151,7 @@ private:
 	QRhiBuffer *_fillVertexBuffer = nullptr;
 	QRhiBuffer *_uniformBuffer = nullptr;
 	QRhiSampler *_sampler = nullptr;
+	QRhiSampler *_mipmapSampler = nullptr;
 	QRhiTexture *_placeholderTexture = nullptr;
 
 	QRhiGraphicsPipeline *_imagePipeline = nullptr;
@@ -187,6 +188,7 @@ private:
 	bool _chromaNV12 = false;
 	bool _usingExternalVideoTextures = false;
 	int _trackFrameIndex = -1;
+	int _trackedFrameFormat = -1;
 	int _streamedIndex = 0;
 
 	struct PoolTexture {
@@ -212,7 +214,7 @@ private:
 	bool _shadowTopFlip = false;
 	bool _shadowsForStories = false;
 
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 	MetalTextureCache _metalTextureCache;
 #endif
 

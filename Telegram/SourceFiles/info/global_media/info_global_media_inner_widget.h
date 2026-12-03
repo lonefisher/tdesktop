@@ -7,9 +7,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
-#include "ui/rp_widget.h"
-#include "ui/widgets/scroll_area.h"
+#include "api/restricted_search_progress.h"
+#include "ui/effects/animations.h"
 #include "base/unique_qptr.h"
+#include "ui/widgets/scroll_area.h"
+#include "ui/rp_widget.h"
 
 namespace Ui {
 class VerticalLayout;
@@ -61,6 +63,7 @@ public:
 
 protected:
 	int resizeGetHeight(int newWidth) override;
+	void paintEvent(QPaintEvent *e) override;
 	void visibleTopBottomUpdated(
 		int visibleTop,
 		int visibleBottom) override;
@@ -72,6 +75,12 @@ private:
 	Storage::SharedMediaType type() const;
 
 	object_ptr<Media::ListWidget> setupList();
+	void syncRestrictedSearchProgress();
+	[[nodiscard]] bool restrictedSearchProgressSlides() const;
+
+	RestrictedSearch::Progress _restrictedSearchProgress;
+	Ui::Animations::Basic _restrictedSearchProgressAnimation;
+	bool _restrictedSearchProgressAnimationReady = false;
 
 	const not_null<Controller*> _controller;
 

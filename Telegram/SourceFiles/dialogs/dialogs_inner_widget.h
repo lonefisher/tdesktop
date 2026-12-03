@@ -11,12 +11,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/object_ptr.h"
 #include "base/timer.h"
 #include "data/data_messages.h"
-#include "dialogs/dialogs_archive_slide.h"
-#include "dialogs/dialogs_removed_row_slide.h"
 #include "dialogs/ui/dialogs_quick_action_context.h"
+#include "dialogs/dialogs_archive_slide.h"
 #include "dialogs/dialogs_community_rows_view.h"
 #include "dialogs/dialogs_inner_widget_accessibility.h"
 #include "dialogs/dialogs_key.h"
+#include "api/restricted_search_progress.h"
+#include "dialogs/dialogs_removed_row_slide.h"
 #include "dialogs/restricted_search_pending.h"
 #include "lang/lang_keys.h"
 #include "ui/effects/animations.h"
@@ -151,6 +152,13 @@ public:
 	[[nodiscard]] bool uniqueSearchResults() const;
 	void restrictedSearchPendingStarted(std::uint64_t generation);
 	void restrictedSearchPendingCancelled(std::uint64_t generation);
+	void restrictedSearchPreview(
+		std::uint64_t generation,
+		const std::vector<Data::MessagePosition> &positions,
+		bool uniquePeers);
+	void restrictedSearchProgress(
+		std::uint64_t generation,
+		const RestrictedSearch::Progress &progress);
 	void restrictedSearchPage(
 		std::uint64_t generation,
 		const std::vector<Data::MessagePosition> &positions,
@@ -638,7 +646,9 @@ private:
 	bool restoreChatsFilterScrollState(FilterId filterId);
 
 	[[nodiscard]] not_null<Ui::QuickActionContext*> ensureQuickAction(
-		int64 key);
+		int64 key,
+		Ui::QuickActionTrigger trigger);
+	[[nodiscard]] Ui::QuickActionContext *activeMiddleQuickAction() const;
 	void deactivateQuickAction();
 	void updateQuickActionRow(int64 key);
 
@@ -763,10 +773,25 @@ private:
 	std::vector<std::unique_ptr<FakeRow>> _searchResults;
 	int _searchedCount = 0;
 	bool _restrictedSearchActive = false;
+	bool _restrictedSearchHasPreview = false;
+	bool _restrictedSearchReplacePending = false;
 	RestrictedSearchPending _restrictedSearchPending;
+	RestrictedSearch::Progress _restrictedSearchProgress;
+	Ui::Animations::Basic _restrictedSearchProgressAnimation;
+	bool _restrictedSearchProgressAnimationReady = false;
 	std::optional<int> _restrictedSearchCount;
 	int _restrictedSearchLoadedCount = 0;
 	QString _restrictedSearchStatus;
+
+	void mergeRestrictedSearchPositions(
+		const std::vector<Data::MessagePosition> &positions,
+		bool uniquePeers);
+	void paintRestrictedSearchProgress(Painter &p, int fullWidth);
+	[[nodiscard]] QString restrictedSearchHeaderStatus(
+		const QString &countText) const;
+	void syncRestrictedSearchProgressAnimation();
+	[[nodiscard]] bool restrictedSearchProgressSlides() const;
+	[[nodiscard]] bool restrictedSearchHeaderVisible() const;
 	int _searchedMigratedCount = 0;
 	int _searchedSelected = -1;
 	int _searchedPressed = -1;

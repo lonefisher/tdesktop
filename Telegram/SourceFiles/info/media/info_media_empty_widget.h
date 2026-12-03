@@ -7,9 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
-#include "ui/rp_widget.h"
 #include "info/media/info_media_widget.h"
 #include "base/basic_types.h"
+#include "ui/rp_widget.h"
 
 #include <optional>
 

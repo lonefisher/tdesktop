@@ -7,15 +7,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "media/view/media_view_overlay_opengl.h"
 
+#include "base/platform/base_platform_info.h"
+#include "core/crash_reports.h"
 #include "data/data_peer_values.h" // AmPremiumValue.
-#include "ui/gl/gl_shader.h"
-#include "ui/painter.h"
 #include "media/stories/media_stories_view.h"
 #include "media/streaming/media_streaming_common.h"
 #include "media/view/media_view_video_stream.h"
 #include "platform/platform_overlay_widget.h"
-#include "base/platform/base_platform_info.h"
-#include "core/crash_reports.h"
+#include "ui/gl/gl_shader.h"
+#include "ui/painter.h"
+
 #include "styles/style_media_view.h"
 
 namespace Media::View {
@@ -284,6 +285,7 @@ void OverlayWidget::RendererGL::deinit(QOpenGLFunctions *f) {
 	_chromaSizeV = QSize();
 	_chromaNV12 = false;
 	_trackFrameIndex = 0;
+	_trackedFrameFormat = -1;
 	_streamedIndex = 0;
 	_imageProgram = std::nullopt;
 	_texturedVertexShader = nullptr;
@@ -387,6 +389,8 @@ void OverlayWidget::RendererGL::paintVideoStream() {
 void OverlayWidget::RendererGL::paintTransformedVideoFrame(
 		ContentGeometry geometry) {
 	const auto data = _owner->videoFrameWithInfo();
+	const auto formatChanged = (_trackedFrameFormat != int(data.format));
+	_trackedFrameFormat = int(data.format);
 	if (data.format == Streaming::FrameFormat::None) {
 		return;
 	} else if (data.format == Streaming::FrameFormat::ARGB32) {
@@ -417,7 +421,8 @@ void OverlayWidget::RendererGL::paintTransformedVideoFrame(
 	const auto yuv = data.yuv;
 	const auto nv12changed = (_chromaNV12 != nv12);
 
-	const auto upload = (_trackFrameIndex != data.index)
+	const auto upload = formatChanged
+		|| (_trackFrameIndex != data.index)
 		|| (_streamedIndex != _owner->streamedIndex());
 	_trackFrameIndex = data.index;
 	_streamedIndex = _owner->streamedIndex();
@@ -559,6 +564,13 @@ void OverlayWidget::RendererGL::paintTransformedStaticContent(
 				stride,
 				data);
 			_rgbaSize[index] = image.size();
+		}
+		if (_f->hasOpenGLFeature(QOpenGLFunctions::NPOTTextureRepeat)) {
+			_f->glGenerateMipmap(GL_TEXTURE_2D);
+			_f->glTexParameteri(
+				GL_TEXTURE_2D,
+				GL_TEXTURE_MIN_FILTER,
+				GL_LINEAR_MIPMAP_LINEAR);
 		}
 	}
 

@@ -7,13 +7,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "settings/sections/settings_advanced.h"
 
-#include "settings/settings_common_session.h"
-
 #include "api/api_global_privacy.h"
 #include "apiwrap.h"
-#include "base/call_delayed.h"
 #include "base/platform/base_platform_custom_app_icon.h"
 #include "base/platform/base_platform_info.h"
+#include "base/call_delayed.h"
 #include "base/screen_reader_state.h"
 #include "boxes/about_box.h"
 #include "boxes/auto_download_box.h"
@@ -31,6 +29,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/downloads/info_downloads_widget.h"
 #include "info/info_memento.h"
 #include "lang/lang_keys.h"
+#include "media/streaming/media_streaming_rtx_fg.h"
+#include "media/streaming/media_streaming_rtx_nr.h"
 #include "media/streaming/media_streaming_rtx_vsr.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
@@ -39,13 +39,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/facade.h"
 #include "mtproto/mtp_instance.h"
 #include "platform/platform_specific.h"
-#include "settings/settings_builder.h"
+#include "settings/sections/settings_chat.h"
 #include "settings/sections/settings_local_storage.h"
 #include "settings/sections/settings_main.h"
-#include "settings/sections/settings_chat.h"
+#include "settings/sections/settings_privacy_security.h"
+#include "settings/settings_builder.h"
+#include "settings/settings_common_session.h"
 #include "settings/settings_experimental.h"
 #include "settings/settings_power_saving.h"
-#include "settings/sections/settings_privacy_security.h"
 #include "storage/localstorage.h"
 #include "storage/storage_domain.h"
 #include "tray.h"
@@ -53,29 +54,30 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/boxes/single_choice_box.h"
 #include "ui/gl/gl_detection.h"
 #include "ui/layers/generic_box.h"
-#include "ui/painter.h"
 #include "ui/platform/ui_platform_window.h"
-#include "ui/power_saving.h"
-#include "ui/rp_widget.h"
-#include "ui/screen_reader_mode.h"
 #include "ui/text/format_values.h"
-#include "ui/ui_utility.h"
-#include "ui/vertical_list.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/labels.h"
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
+#include "ui/painter.h"
+#include "ui/power_saving.h"
+#include "ui/rp_widget.h"
+#include "ui/screen_reader_mode.h"
+#include "ui/ui_utility.h"
+#include "ui/vertical_list.h"
 #include "window/window_controller.h"
 #include "window/window_saved_windows.h"
 #include "window/window_session_controller.h"
+
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
 
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 #include "base/platform/mac/base_confirm_quit.h"
-#endif // Q_OS_MAC
+#endif // Q_OS_MACOS
 
 #ifndef TDESKTOP_DISABLE_SPELLCHECK
 #include "boxes/dictionaries_manager.h"
@@ -90,12 +92,12 @@ namespace {
 
 using namespace Builder;
 
-#if defined Q_OS_MAC && !defined OS_MAC_STORE
+#if defined Q_OS_MACOS && !defined OS_MAC_STORE
 [[nodiscard]] const QImage &IconMacRound() {
 	static const auto result = QImage(u":/gui/art/icon_round512@2x.png"_q);
 	return result;
 }
-#endif // Q_OS_MAC && !OS_MAC_STORE
+#endif // Q_OS_MACOS && !OS_MAC_STORE
 
 void BuildDataStorageSection(SectionBuilder &builder) {
 	const auto controller = builder.controller();
@@ -420,7 +422,7 @@ void BuildWindowTitleSection(SectionBuilder &builder) {
 	builder.addSkip();
 }
 
-#if !defined Q_OS_WIN && !defined Q_OS_MAC
+#if !defined Q_OS_WIN && !defined Q_OS_MACOS
 void BuildWindowCloseBehaviorSection(SectionBuilder &builder) {
 	using Behavior = Core::Settings::CloseBehavior;
 
@@ -482,7 +484,7 @@ void BuildWindowCloseBehaviorSection(SectionBuilder &builder) {
 		builder.addSkip();
 	}, std::move(shown));
 }
-#endif // !Q_OS_WIN && !Q_OS_MAC
+#endif // !Q_OS_WIN && !Q_OS_MACOS
 
 void BuildSystemIntegrationSection(SectionBuilder &builder) {
 	const auto controller = builder.controller();
@@ -589,7 +591,7 @@ void BuildSystemIntegrationSection(SectionBuilder &builder) {
 		}
 	}
 
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 	const auto warnBeforeQuit = builder.addCheckbox({
 		.id = u"advanced/warn_before_quit"_q,
 		.title = tr::lng_settings_mac_warn_before_quit(
@@ -653,7 +655,7 @@ void BuildSystemIntegrationSection(SectionBuilder &builder) {
 		}, roundIcon->lifetime());
 	}
 #endif // OS_MAC_STORE
-#elif defined Q_OS_WIN // Q_OS_MAC
+#elif defined Q_OS_WIN // Q_OS_MACOS
 	using Behavior = Core::Settings::CloseBehavior;
 
 	const auto container = builder.container();
@@ -689,7 +691,7 @@ void BuildSystemIntegrationSection(SectionBuilder &builder) {
 			Local::writeSettings();
 		}, closeToTaskbar->lifetime());
 	}
-#endif // Q_OS_MAC || Q_OS_WIN
+#endif // Q_OS_MACOS || Q_OS_WIN
 
 	if (Platform::AutostartSupported()) {
 		const auto minimizedToggled = [=] {
@@ -959,15 +961,11 @@ void BuildPerformanceSection(SectionBuilder &builder) {
 	}
 
 	if (Media::Streaming::RtxVideoSuperResolutionSupported()) {
-		const auto pref = Media::Streaming::kRtxVideoSuperResolutionPref;
 		const auto vsr = builder.addButton({
 			.id = u"advanced/rtx_vsr"_q,
 			.title = tr::lng_fishgram_rtx_vsr(),
 			.st = &st::settingsButtonNoIcon,
-			.toggled = rpl::single(
-				Core::App().settings().readPref<bool>(
-					pref,
-					Media::Streaming::kRtxVideoSuperResolutionDefault)),
+			.toggled = Media::Streaming::RtxVideoSuperResolutionEnabledValue(),
 			.keywords = {
 				u"nvidia"_q,
 				u"rtx"_q,
@@ -980,16 +978,86 @@ void BuildPerformanceSection(SectionBuilder &builder) {
 			vsr->toggledValue(
 			) | rpl::filter([=](bool enabled) {
 				return enabled
-					!= Core::App().settings().readPref<bool>(
-						pref,
-						Media::Streaming::kRtxVideoSuperResolutionDefault);
+					!= Media::Streaming::RtxVideoSuperResolutionEnabled();
 			}) | rpl::on_next([=](bool enabled) {
-				Core::App().settings().writePref<bool>(pref, enabled);
-				Core::App().saveSettingsDelayed();
-				Media::Streaming::RtxVideoSuperResolutionNoteToggled(enabled);
+				Media::Streaming::SetRtxVideoSuperResolutionEnabled(enabled);
 			}, vsr->lifetime());
 		}
 		builder.addDividerText(tr::lng_fishgram_rtx_vsr_about());
+
+		const auto fg = builder.addButton({
+			.id = u"advanced/rtx_fg"_q,
+			.title = tr::lng_fishgram_rtx_fg(),
+			.st = &st::settingsButtonNoIcon,
+			.toggled = Media::Streaming::RtxVideoFrameGenerationEnabledValue(),
+			.keywords = {
+				u"nvidia"_q,
+				u"rtx"_q,
+				u"frame generation"_q,
+				u"interpolation"_q,
+				u"video"_q,
+			},
+		});
+		if (fg) {
+			fg->toggledValue(
+			) | rpl::filter([=](bool enabled) {
+				return enabled
+					!= Media::Streaming::RtxVideoFrameGenerationEnabled();
+			}) | rpl::on_next([=](bool enabled) {
+				Media::Streaming::SetRtxVideoFrameGenerationEnabled(enabled);
+			}, fg->lifetime());
+		}
+		builder.addDividerText(tr::lng_fishgram_rtx_fg_about());
+	}
+
+	if (Media::Streaming::RtxVideoHdrSupported()) {
+		const auto hdr = builder.addButton({
+			.id = u"advanced/rtx_hdr"_q,
+			.title = tr::lng_fishgram_rtx_hdr(),
+			.st = &st::settingsButtonNoIcon,
+			.toggled = Media::Streaming::RtxVideoHdrEnabledValue(),
+			.keywords = {
+				u"nvidia"_q,
+				u"rtx"_q,
+				u"hdr"_q,
+				u"truehdr"_q,
+				u"video"_q,
+			},
+		});
+		if (hdr) {
+			hdr->toggledValue(
+			) | rpl::filter([=](bool enabled) {
+				return enabled != Media::Streaming::RtxVideoHdrEnabled();
+			}) | rpl::on_next([=](bool enabled) {
+				Media::Streaming::RtxVideoHdrSetEnabled(enabled);
+			}, hdr->lifetime());
+		}
+		builder.addDividerText(tr::lng_fishgram_rtx_hdr_about());
+	}
+
+	if (Media::Streaming::RtxDlssNrSettingVisible()) {
+		const auto nr = builder.addButton({
+			.id = u"advanced/rtx_dlss_nr"_q,
+			.title = tr::lng_fishgram_dlss_nr(),
+			.st = &st::settingsButtonNoIcon,
+			.toggled = Media::Streaming::RtxDlssNrEnabledValue(),
+			.keywords = {
+				u"nvidia"_q,
+				u"dlss"_q,
+				u"nr"_q,
+				u"rtx"_q,
+				u"video"_q,
+			},
+		});
+		if (nr) {
+			nr->toggledValue(
+			) | rpl::filter([](bool enabled) {
+				return enabled != Media::Streaming::RtxDlssNrEnabled();
+			}) | rpl::on_next([=](bool enabled) {
+				Media::Streaming::RtxDlssNrSetEnabled(enabled);
+			}, nr->lifetime());
+		}
+		builder.addDividerText(tr::lng_fishgram_dlss_nr_about());
 	}
 
 #ifdef DESKTOP_APP_USE_ANGLE
@@ -1424,7 +1492,7 @@ const auto kMeta = BuildHelper({
 	BuildRestrictedGlobalSearchSetting(builder);
 	BuildAutoDownloadSection(builder);
 	BuildWindowTitleSection(builder);
-#if !defined Q_OS_WIN && !defined Q_OS_MAC
+#if !defined Q_OS_WIN && !defined Q_OS_MACOS
 	BuildWindowCloseBehaviorSection(builder);
 #endif
 	BuildSystemIntegrationSection(builder);
@@ -1806,7 +1874,7 @@ void SetupSystemIntegrationContent(
 		}
 	}
 
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 	const auto warnBeforeQuit = addCheckbox(
 		tr::lng_settings_mac_warn_before_quit(
 			lt_text,
@@ -1844,7 +1912,7 @@ void SetupSystemIntegrationContent(
 		Core::App().saveSettings();
 	}, roundIcon->lifetime());
 #endif // OS_MAC_STORE
-#elif defined Q_OS_WIN // Q_OS_MAC
+#elif defined Q_OS_WIN // Q_OS_MACOS
 	using Behavior = Core::Settings::CloseBehavior;
 	const auto closeToTaskbar = addSlidingCheckbox(
 		tr::lng_settings_close_to_taskbar(),
@@ -1868,7 +1936,7 @@ void SetupSystemIntegrationContent(
 		settings->setCloseBehavior(value);
 		Local::writeSettings();
 	}, closeToTaskbar->lifetime());
-#endif // Q_OS_MAC || Q_OS_WIN
+#endif // Q_OS_MACOS || Q_OS_WIN
 
 	if (Platform::AutostartSupported() && controller) {
 		const auto minimizedToggled = [=] {

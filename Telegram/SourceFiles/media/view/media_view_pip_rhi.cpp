@@ -9,10 +9,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0) && !defined DESKTOP_APP_DISABLE_PRIVATE_QT_API
 
+#include "base/platform/base_platform_info.h"
+#include "media/streaming/media_streaming_common.h"
 #include "ui/rhi/rhi_shader.h"
 #include "ui/widgets/shadow.h"
-#include "media/streaming/media_streaming_common.h"
-#include "base/platform/base_platform_info.h"
+
 #include "styles/style_basic.h"
 #include "styles/style_media_view.h"
 #include "styles/style_widgets.h"
@@ -24,12 +25,32 @@ namespace {
 
 using namespace Ui::GL;
 
+[[nodiscard]] const char *SwapFormatName(QRhiRenderTarget *rt) {
+	const auto textureRt = dynamic_cast<QRhiTextureRenderTarget*>(rt);
+	if (!textureRt) {
+		return "unknown";
+	}
+	const auto desc = textureRt->description();
+	const auto begin = desc.cbeginColorAttachments();
+	const auto end = desc.cendColorAttachments();
+	if (begin == end || !begin->texture()) {
+		return "unknown";
+	}
+	switch (begin->texture()->format()) {
+	case QRhiTexture::RGBA16F: return "rgba16f";
+	case QRhiTexture::RGB10A2: return "rgb10a2";
+	case QRhiTexture::RGBA8: return "rgba8";
+	case QRhiTexture::BGRA8: return "bgra8";
+	default: return "other";
+	}
+}
+
 struct PipUniforms {
 	float viewport[2];
-	float fragCoordYUp;
-	float _pad0;
+	float fragCoordYUp = 0.;
+	float _pad0 = 0.;
 	float roundRect[4];
-	float roundRadius;
+	float roundRadius = 0.;
 	float _pad1[3];
 	float fadeColor[4];
 	float h_size[2];
@@ -42,9 +63,9 @@ static_assert(sizeof(PipUniforms) % 16 == 0);
 // The NDC Y flip stays at offset 12 in every block, see NdcFlipY().
 struct ImageUniforms {
 	float viewport[2];
-	float g_opacity;
-	float flipY;
-	float o_opacity;
+	float g_opacity = 0.;
+	float flipY = 0.;
+	float o_opacity = 0.;
 	float _pad0[3];
 };
 static_assert(sizeof(ImageUniforms) % 16 == 0);
@@ -395,6 +416,12 @@ void Pip::RendererRhi::render(
 
 	_rub = rhi->nextResourceUpdateBatch();
 
+	const auto pixels = rt->pixelSize();
+	Streaming::RtxNotePresentation(
+		SwapFormatName(rt),
+		pixels.width(),
+		pixels.height(),
+		float(_owner->_panel.widget()->devicePixelRatioF()));
 	_owner->paint(this);
 	if (!_initialized) {
 		return;
@@ -481,9 +508,9 @@ void Pip::RendererRhi::releaseResources() {
 	_trackFrameIndex = -1;
 	_chromaNV12 = false;
 	_usingExternalVideoTextures = false;
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 	_metalTextureCache.flush();
-#endif // Q_OS_MAC
+#endif // Q_OS_MACOS
 
 	delete _vertexBuffer;
 	_vertexBuffer = nullptr;
@@ -534,7 +561,7 @@ void Pip::RendererRhi::paintTransformedVideoFrame(
 	if (!_initialized) {
 		return;
 	}
-	const auto data = _owner->videoFrameWithInfo();
+	const auto data = _owner->videoFrameWithInfo(Streaming::RtxVsrPath::Rhi);
 	if (data.format == Streaming::FrameFormat::None) {
 		return;
 	}
@@ -558,7 +585,7 @@ void Pip::RendererRhi::paintTransformedVideoFrame(
 
 	if (upload) {
 		auto zeroCopied = false;
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 		if (nativeTexture && data.nativeFrame
 			&& data.nativeFrame->pixelBuffer) {
 			const auto ok = _metalTextureCache.createTexturesFromPixelBuffer(
@@ -575,7 +602,7 @@ void Pip::RendererRhi::paintTransformedVideoFrame(
 				return;
 			}
 		}
-#endif // Q_OS_MAC
+#endif // Q_OS_MACOS
 		if (!zeroCopied) {
 			if (_usingExternalVideoTextures) {
 				delete _yTexture;
@@ -588,9 +615,9 @@ void Pip::RendererRhi::paintTransformedVideoFrame(
 				_uvTexture = nullptr;
 				_lumaSize = QSize();
 				_chromaSize = QSize();
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 				_metalTextureCache.flush();
-#endif // Q_OS_MAC
+#endif // Q_OS_MACOS
 			}
 			if (!yuv || yuv->size.isEmpty()) {
 				return;

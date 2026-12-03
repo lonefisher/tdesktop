@@ -12,24 +12,24 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "apiwrap.h"
 #include "data/data_search_controller.h"
 #include "base/algorithm.h"
-#include "info/media/info_media_widget.h"
-#include "info/media/info_media_list_section.h"
-#include "info/media/info_media_provider.h"
-#include "info/info_controller.h"
-#include "lang/lang_keys.h"
-#include "ui/text/format_song_document_name.h"
-#include "ui/ui_utility.h"
+#include "core/application.h"
 #include "data/data_document.h"
 #include "data/data_session.h"
-#include "main/main_session.h"
+#include "history/history.h"
 #include "main/main_session_settings.h"
-#include "main/main_account.h"
 #include "history/history_item.h"
 #include "history/history_item_helpers.h"
-#include "history/history.h"
-#include "core/application.h"
-#include "storage/storage_shared_media.h"
+#include "info/media/info_media_list_section.h"
+#include "info/media/info_media_provider.h"
+#include "info/media/info_media_widget.h"
+#include "info/info_controller.h"
+#include "lang/lang_keys.h"
 #include "layout/layout_selection.h"
+#include "main/main_account.h"
+#include "main/main_session.h"
+#include "storage/storage_shared_media.h"
+#include "ui/text/format_song_document_name.h"
+#include "ui/ui_utility.h"
 
 namespace Info::GlobalMedia {
 namespace {
@@ -207,10 +207,12 @@ void Provider::restart() {
 	_sliceSnapshot = std::nullopt;
 	_edgeRequest = std::nullopt;
 	_restrictedSearchPartial = false;
+	_restrictedSearchPreviewShown = false;
 	_restrictedSearchPending = false;
 	_restrictedSearchPagePending = false;
 	_restrictedSearchHasMore = true;
 	_restrictedSearchRetryAfter = 0;
+	_restrictedSearchProgress = {};
 	if (_restrictedSearch) {
 		_restrictedSearch->cancel();
 	}
@@ -642,9 +644,13 @@ void Provider::startRestrictedSearch(
 			Api::RestrictedGlobalSearchCoordinator>(_session);
 	}
 	_restrictedSearchFirstPage = true;
+	_restrictedSearchPreviewShown = false;
 	_restrictedSearchPending = true;
 	_restrictedSearchPagePending = true;
 	_restrictedSearchHasMore = true;
+	_restrictedSearchProgress = {};
+	_restrictedSearchProgress.phase
+		= RestrictedSearch::ProgressPhase::Indeterminate;
 	const auto flags = MTP_flags(
 		MTPmessages_SearchGlobal::Flag::f_folder_id);
 	const auto filter = Api::PrepareSearchFilter(_type);
@@ -681,7 +687,105 @@ void Provider::startRestrictedSearch(
 		std::move(search),
 		[=](Api::RestrictedGlobalSearchCoordinator::Page page) {
 			restrictedSearchPage(query, generation, std::move(page));
+		},
+		[=](std::vector<Data::MessagePosition> positions) {
+			restrictedSearchPreview(query, generation, positions);
+		},
+		[=](Api::RestrictedGlobalSearchCoordinator::Progress progress) {
+			restrictedSearchProgress(query, generation, std::move(progress));
 		});
+}
+
+auto Provider::restrictedSearchProgress() const
+-> Api::RestrictedGlobalSearchCoordinator::Progress {
+	return _restrictedSearchProgress;
+}
+
+void Provider::restrictedSearchPreview(
+		QString query,
+		uint64 generation,
+		const std::vector<Data::MessagePosition> &positions) {
+	if (_generation != generation || _totalListQuery != query) {
+		return;
+	}
+	auto list = listForQuery(query);
+	if (_restrictedSearchFirstPage && !_restrictedSearchPreviewShown) {
+		list->list.clear();
+		list->ids.clear();
+		_seenIds.clear();
+	}
+	_restrictedSearchPreviewShown = true;
+	for (const auto &position : positions) {
+		if (list->ids.emplace(position.fullId).second) {
+			_seenIds.emplace(position.fullId);
+			list->list.push_back(position);
+		}
+	}
+	ranges::sort(list->list, std::greater<>());
+	publishRestrictedSnapshot(
+		query,
+		generation,
+		true,
+		std::nullopt,
+		int(list->list.size()),
+		Api::RestrictedGlobalSearchCoordinator::ErrorKind::None);
+}
+
+void Provider::restrictedSearchProgress(
+		QString query,
+		uint64 generation,
+		Api::RestrictedGlobalSearchCoordinator::Progress progress) {
+	if (_generation != generation || _totalListQuery != query) {
+		return;
+	}
+	_restrictedSearchProgress = progress;
+	if (_sliceSnapshot) {
+		_sliceSnapshot->progress = progress;
+	}
+	_refreshed.fire({});
+}
+
+void Provider::publishRestrictedSnapshot(
+		const QString &query,
+		uint64 generation,
+		bool hasMore,
+		std::optional<int> exactTotal,
+		int loadedCount,
+		Api::RestrictedGlobalSearchCoordinator::ErrorKind error) {
+	auto list = listForQuery(query);
+	const auto skipped = Pagination::MakeSkippedCounts(
+		0,
+		int(list->list.size()),
+		exactTotal,
+		hasMore);
+	const auto update = SliceUpdate{
+		.query = query,
+		.generation = generation,
+		.slice = GlobalMediaSlice(
+			sliceKey(Data::MaxMessagePosition),
+			list->list,
+			exactTotal,
+			skipped.after,
+			skipped.before),
+	};
+	_slice = update.slice;
+	_sliceSnapshot = GlobalMediaSliceSnapshot{
+		.query = query,
+		.generation = generation,
+		.fullCount = exactTotal.value_or(0),
+		.skippedAfter = skipped.after,
+		.skippedBefore = skipped.before,
+		.fullyLoaded = !hasMore,
+		.exactTotal = exactTotal,
+		.loadedCount = loadedCount,
+		.hasMore = hasMore,
+		.partial = _restrictedSearchPartial,
+		.retryAfter = _restrictedSearchRetryAfter,
+		.positions = list->list,
+		.error = error,
+		.progress = _restrictedSearchProgress,
+	};
+	_refreshed.fire({});
 }
 
 void Provider::restrictedSearchPage(
@@ -707,7 +811,7 @@ void Provider::restrictedSearchPage(
 	_restrictedSearchPartial = page.coverage
 		== Api::RestrictedGlobalSearchCoordinator::Coverage::Partial;
 	_restrictedSearchRetryAfter = page.retryAfter;
-	if (_restrictedSearchFirstPage) {
+	if (_restrictedSearchFirstPage && !_restrictedSearchPreviewShown) {
 		list->list.clear();
 		list->ids.clear();
 		_seenIds.clear();
@@ -718,8 +822,8 @@ void Provider::restrictedSearchPage(
 			}
 		}
 		ranges::sort(list->list, std::greater<>());
-		_restrictedSearchFirstPage = false;
 	}
+	_restrictedSearchFirstPage = false;
 	list->loaded = !page.hasMore;
 	list->fullCount = page.exactTotal.value_or(0);
 	const auto skipped = Pagination::MakeSkippedCounts(
@@ -752,6 +856,7 @@ void Provider::restrictedSearchPage(
 		.retryAfter = page.retryAfter,
 		.positions = list->list,
 		.error = page.error,
+		.progress = _restrictedSearchProgress,
 	};
 	_refreshed.fire({});
 	auto waiters = base::take(list->requestWaiters);
@@ -821,9 +926,12 @@ void Provider::retryRestrictedSearch() {
 		return;
 	}
 	_restrictedSearchFirstPage = true;
+	_restrictedSearchPreviewShown = false;
 	_restrictedSearchPending = true;
 	_restrictedSearchPagePending = true;
 	_restrictedSearchHasMore = true;
+	_restrictedSearchProgress.phase
+		= RestrictedSearch::ProgressPhase::Indeterminate;
 	_restrictedSearch->retry();
 }
 
@@ -951,7 +1059,7 @@ std::unique_ptr<Media::BaseLayout> Provider::createLayout(
 	case Type::RoundVoiceFile:
 	case Type::Link:
 	case Type::RoundFile:
-		return Media::CreateLayout(delegate, item, type);
+		return Media::CreateLayout(delegate, item, type, true);
 	}
 	Unexpected("Type in ListWidget::createLayout()");
 }
