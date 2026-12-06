@@ -14,9 +14,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QDir>
 #endif // FISHGRAM_BETA_IDENTITY
 
+#ifndef Q_OS_WIN
 #include <windows.h>
-#include <shlguid.h>
-#include <shobjidl.h>
+#endif // !Q_OS_WIN
+
+#include <Shobjidl.h>
 #include <propsys.h>
 #include <propkey.h>
 #include <propvarutil.h>
@@ -28,6 +30,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace Platform {
 namespace {
+
+const CLSID kShellLinkClsid = {
+	0x00021401,
+	0x0000,
+	0x0000,
+	{ 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 },
+};
 
 const PROPERTYKEY kAppUserModelId = {
 	{ 0x9F4C2855, 0x9F79, 0x4B39, { 0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3 } },
@@ -190,7 +199,7 @@ bool WriteShellLinkFile(
 		const CLSID &toastActivator) {
 	IShellLinkW *link = nullptr;
 	const auto createResult = CoCreateInstance(
-		CLSID_ShellLink,
+		kShellLinkClsid,
 		nullptr,
 		CLSCTX_INPROC_SERVER,
 		IID_PPV_ARGS(&link));
