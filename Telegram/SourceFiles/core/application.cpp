@@ -39,6 +39,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/platform/base_platform_info.h"
 #include "base/platform/base_platform_process.h"
 #include "platform/platform_specific.h"
+#if defined Q_OS_WIN && defined FISHGRAM_BETA_IDENTITY
+#include "platform/win/windows_shell_identity.h"
+#endif // Q_OS_WIN && FISHGRAM_BETA_IDENTITY
 #include "platform/platform_integration.h"
 #include "history/history.h"
 #include "apiwrap.h"
@@ -2211,6 +2214,14 @@ void Application::startShortcuts() {
 }
 
 void Application::RegisterUrlScheme() {
+#if defined Q_OS_WIN && defined FISHGRAM_BETA_IDENTITY
+	const auto arguments = Launcher::Instance().customWorkingDir()
+		? u"-workdir \"%1\""_q.arg(cWorkingDir())
+		: QString();
+	Platform::RegisterBetaUrlSchemes(
+		Platform::ExecutablePathForShortcuts(),
+		arguments);
+#else // Q_OS_WIN && FISHGRAM_BETA_IDENTITY
 	const auto arguments = Launcher::Instance().customWorkingDir()
 		? u"-workdir \"%1\""_q.arg(cWorkingDir())
 		: QString();
@@ -2247,6 +2258,7 @@ void Application::RegisterUrlScheme() {
 		.displayAppName = AppName.utf16(),
 		.displayAppDescription = AppName.utf16(),
 	});
+#endif // Q_OS_WIN && FISHGRAM_BETA_IDENTITY
 }
 
 bool IsAppLaunched() {
