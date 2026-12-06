@@ -1,0 +1,11 @@
+#pragma once
+
+#include "QtCore/QString"
+
+class QDir {
+public:
+	[[nodiscard]] static QString toNativeSeparators(const QString &path) {
+		return path.withSeparators();
+	}
+
+};

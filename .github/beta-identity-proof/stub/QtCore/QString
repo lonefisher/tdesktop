@@ -1,0 +1,91 @@
+#pragma once
+
+#include <cstddef>
+#include <cstring>
+#include <string>
+
+class QString {
+public:
+	QString() = default;
+
+	QString(std::nullptr_t) {
+	}
+
+	QString(const char *text) {
+		if (!text) {
+			return;
+		}
+		_data.reserve(std::strlen(text));
+		for (auto cursor = text; *cursor; ++cursor) {
+			_data.push_back(wchar_t(static_cast<unsigned char>(*cursor)));
+		}
+	}
+
+	[[nodiscard]] static QString fromWCharArray(
+			const wchar_t *text,
+			int size = -1) {
+		auto result = QString();
+		if (!text) {
+			return result;
+		} else if (size < 0) {
+			result._data = text;
+		} else {
+			result._data.assign(text, text + size);
+		}
+		return result;
+	}
+
+	[[nodiscard]] int size() const {
+		return int(_data.size());
+	}
+
+	[[nodiscard]] std::wstring toStdWString() const {
+		return _data;
+	}
+
+	[[nodiscard]] QString withSeparators() const {
+		auto copy = *this;
+		for (auto &ch : copy._data) {
+			if (ch == L'/') {
+				ch = L'\\';
+			}
+		}
+		return copy;
+	}
+
+	[[nodiscard]] friend bool operator==(
+			const QString &left,
+			const QString &right) {
+		return left._data == right._data;
+	}
+
+	[[nodiscard]] friend QString operator+(
+			const QString &left,
+			const QString &right) {
+		auto result = QString();
+		result._data = left._data + right._data;
+		return result;
+	}
+
+private:
+	std::wstring _data;
+
+};
+
+inline QString operator+(const char *left, const QString &right) {
+	return QString(left) + right;
+}
+
+inline QString operator+(const QString &left, const char *right) {
+	return left + QString(right);
+}
+
+inline QString operator+(char left, const QString &right) {
+	const char text[2] = { left, 0 };
+	return QString(text) + right;
+}
+
+inline QString operator+(const QString &left, char right) {
+	const char text[2] = { right, 0 };
+	return left + QString(text);
+}
