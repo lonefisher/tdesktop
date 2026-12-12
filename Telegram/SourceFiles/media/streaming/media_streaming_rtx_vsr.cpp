@@ -2028,6 +2028,8 @@ private:
 			releaseProcessor();
 		}
 		_hdrWithVsr = vsr;
+		// DXGI_SCALING_STRETCH maps the intermediate surface to the popup.
+		// Keep its on-screen size independent of VSR and of the HDR backend.
 		if (!ensurePopup(hwnd, request.videoScreenPx)
 			|| !ensureSwap(output.width, output.height)
 			|| !ensureProcessor(source, output, true)) {
@@ -2048,6 +2050,9 @@ private:
 		auto usedVsr = false;
 		if (vsr) {
 			usedVsr = setVsrExtension(true);
+			if (!usedVsr) {
+				logHdrSkip("vsr-driver-rejected", request.videoTag, source.size);
+			}
 		}
 		const auto ngx = (_hdrBackend == RtxHdrBackend::Ngx);
 		if (!ngx && !setHdrExtension(true)) {
@@ -2062,6 +2067,7 @@ private:
 				recovered = setVsrExtension(false)
 					&& (ngx || setHdrExtension(true))
 					&& bltOutput();
+				logHdrSkip("vsr-blt", request.videoTag, source.size);
 				usedVsr = false;
 			}
 			if (!recovered) {
@@ -2103,6 +2109,15 @@ private:
 		finishHdr(RtxVsrBackendResult::Ok);
 		if (usedVsr) {
 			finish(RtxVsrBackendResult::Ok);
+			LogUpscale(
+				_upscaleGate,
+				source.size,
+				output,
+				frame.format,
+				frame.avPixelFormat,
+				request.path,
+				request.videoTag,
+				DesktopColor());
 			if (!_loggedActive) {
 				_loggedActive = true;
 				LOG(("VSR Info: NVIDIA RTX video super resolution is active."));

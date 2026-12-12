@@ -780,6 +780,11 @@ OverlayWidget::OverlayWidget()
 				|| !Ui::Platform::IsMaximizedNatively(_window)) {
 				savePosition();
 			}
+		} else if (type == QEvent::DevicePixelRatioChange) {
+			if (videoShown() && _streamed->controls) {
+				resizeContentByScreenSize();
+				update();
+			}
 		} else if (type == QEvent::Resize) {
 			const auto size = static_cast<QResizeEvent*>(e.get())->size();
 			DEBUG_LOG(("Viewer Pos: Resized to %1, %2")
@@ -1633,20 +1638,19 @@ Streaming::FrameWithInfo OverlayWidget::videoFrameWithInfo(
 			}
 		}
 	}
-	// contentGeometry() already stores the unrotated frame rectangle.
-	// The painted size is that rectangle times the widget's device ratio.
 	const auto geometry = contentGeometry();
-	const auto ratio = std::max(
-		float64(widget()->devicePixelRatioF()),
-		float64(style::DevicePixelRatio()));
-	const auto target = QSize(
-		int(std::ceil(geometry.rect.width() * ratio)),
-		int(std::ceil(geometry.rect.height() * ratio)));
+	const auto source = info.yuv ? info.yuv->size : info.image.size();
+	const auto intermediate = Streaming::RtxViewerTarget({
+		source.width(),
+		source.height(),
+	});
+	const auto target = QSize(intermediate.width, intermediate.height);
 	auto request = Streaming::RtxEnhanceRequest{
 		.targetPixels = target,
 		.videoTag = quint64(streamedIndex()),
 		.rotation = int(std::lround(geometry.rotation)),
 		.suspendHdr = (_menu != nullptr)
+			|| (_streamed->controls && _streamed->controls->hasMenu())
 			|| (_dropdown && !_dropdown->isHidden()),
 		.viewerNr = true,
 		.viewerFullscreen = _fullscreen,
@@ -3157,7 +3161,17 @@ void OverlayWidget::resizeContentByScreenSize() {
 	}
 	const auto usew = _fullScreenVideo ? width() : availableWidth;
 	const auto useh = _fullScreenVideo ? _maxUsedHeight : _availableHeight;
-	if ((_width > usew) || (_height > useh) || _fullScreenVideo) {
+	if (videoShown() && _streamed->controls) {
+		const auto source = videoSize();
+		const auto display = Streaming::ViewerDisplaySize(
+			{ source.width(), source.height() },
+			{ usew, useh },
+			widget()->devicePixelRatioF(),
+			_fullScreenVideo ? 0. : _videoScale);
+		_w = display.width;
+		_h = display.height;
+		_zoom = (_fullScreenVideo || !_videoScale) ? kZoomToScreenLevel : 0;
+	} else if ((_width > usew) || (_height > useh) || _fullScreenVideo) {
 		const auto use = _fullScreenVideo ? _zoomToScreen : _zoomToDefault;
 		_zoom = kZoomToScreenLevel;
 		if (use >= 0) {
@@ -3261,6 +3275,12 @@ bool OverlayWidget::radialAnimationCallback(crl::time now) {
 }
 
 void OverlayWidget::zoomIn(std::optional<QPoint> anchor) {
+	if (videoShown() && _streamed->controls) {
+		if (!_fullScreenVideo) {
+			playbackControlsDisplay(VideoDisplayAction::Larger);
+		}
+		return;
+	}
 	auto newZoom = _zoom;
 	const auto full = _fullScreenVideo ? _zoomToScreen : _zoomToDefault;
 	if (newZoom == kZoomToScreenLevel) {
@@ -3278,6 +3298,12 @@ void OverlayWidget::zoomIn(std::optional<QPoint> anchor) {
 }
 
 void OverlayWidget::zoomOut(std::optional<QPoint> anchor) {
+	if (videoShown() && _streamed->controls) {
+		if (!_fullScreenVideo) {
+			playbackControlsDisplay(VideoDisplayAction::Smaller);
+		}
+		return;
+	}
 	auto newZoom = _zoom;
 	const auto full = _fullScreenVideo ? _zoomToScreen : _zoomToDefault;
 	if (newZoom == kZoomToScreenLevel) {
@@ -3295,6 +3321,14 @@ void OverlayWidget::zoomOut(std::optional<QPoint> anchor) {
 }
 
 void OverlayWidget::zoomReset() {
+	if (videoShown() && _streamed->controls) {
+		if (!_fullScreenVideo) {
+			playbackControlsDisplay(_videoScale == 1.
+				? VideoDisplayAction::Fit
+				: VideoDisplayAction::Original);
+		}
+		return;
+	}
 	if (_stories || _fullScreenVideo) {
 		return;
 	}
@@ -3381,6 +3415,7 @@ void OverlayWidget::assignMediaPointer(DocumentData *document) {
 	_photoMedia = nullptr;
 	_videoStream = nullptr;
 	if (_document != document) {
+		_videoScale = 1.;
 		_streamedQualityChangeFrame = QImage();
 		_streamedQualityChangeFinished = false;
 		if ((_document = document)) {
@@ -6172,6 +6207,31 @@ std::vector<VideoQuality> OverlayWidget::playbackControlsQualities() {
 	return result;
 }
 
+void OverlayWidget::playbackControlsDisplay(VideoDisplayAction action) {
+	if (!videoShown() || !_streamed->controls || _stories) {
+		return;
+	}
+	if (_fullScreenVideo) {
+		playbackToggleFullScreen();
+	}
+	const auto source = videoSize();
+	const auto current = std::max(1, _w) * widget()->devicePixelRatioF()
+		/ std::max(1, source.width());
+	switch (action) {
+	case VideoDisplayAction::Original: _videoScale = 1.; break;
+	case VideoDisplayAction::Qhd: _videoScale = -1.; break;
+	case VideoDisplayAction::Fit: _videoScale = 0.; break;
+	case VideoDisplayAction::Smaller:
+		_videoScale = current / 1.25;
+		break;
+	case VideoDisplayAction::Larger:
+		_videoScale = current * 1.25;
+		break;
+	}
+	resizeContentByScreenSize();
+	update();
+}
+
 VideoQuality OverlayWidget::playbackControlsCurrentQuality() {
 	if (!_chosenQuality) {
 		return _quality;
@@ -6234,6 +6294,7 @@ void OverlayWidget::applyVideoQuality(VideoQuality value) {
 void OverlayWidget::restoreReplacedStreaming(bool wasFullScreen) {
 	if (_fullScreenVideo != wasFullScreen) {
 		_fullScreenVideo = wasFullScreen;
+		resizeContentByScreenSize();
 		if (_streamed->controls) {
 			_streamed->controls->setInFullScreen(_fullScreenVideo);
 		}
@@ -6470,9 +6531,13 @@ void OverlayWidget::playbackToggleFullScreen() {
 	}
 	resizeCenteredControls();
 	recountSkipTop();
-	setZoomLevel(
-		_fullScreenVideo ? kZoomToScreenLevel : _fullScreenZoomCache,
-		true);
+	if (_streamed->controls) {
+		resizeContentByScreenSize();
+	} else {
+		setZoomLevel(
+			_fullScreenVideo ? kZoomToScreenLevel : _fullScreenZoomCache,
+			true);
+	}
 	if (_streamed->controls) {
 		if (!_fullScreenVideo) {
 			_streamed->controls->showAnimated();
@@ -8088,9 +8153,9 @@ bool OverlayWidget::handleNativeGesture(not_null<QNativeGestureEvent*> e) {
 		return false;
 	}
 	const auto stepZoom = [&](auto &&zoom) {
-		const auto before = _zoom;
+		const auto before = QSize(_w, _h);
 		zoom();
-		if (_zoom != before) {
+		if (QSize(_w, _h) != before) {
 			_zoomAtLimit = false;
 		} else if (!_zoomAtLimit) {
 			_zoomAtLimit = true;

@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <cmath>
 
 namespace Media::Streaming {
 
@@ -157,6 +158,42 @@ struct RtxVsrToggle {
 		--size.height;
 	}
 	return size;
+}
+
+// The presentation rectangle is deliberately not an input to VSR.
+[[nodiscard]] inline RtxVsrSize RtxViewerTarget(RtxVsrSize source) {
+	source = RtxEvenSize(source);
+	if (source.isEmpty()) {
+		return {};
+	}
+	const auto twice = [](int value) {
+		return 2 * std::min(value, kRtxVsrMaxLongEdge / 2);
+	};
+	return { twice(source.width), twice(source.height) };
+}
+
+// Negative scale selects a 2560 x 1440 physical box, zero fits the viewport.
+[[nodiscard]] inline RtxVsrSize ViewerDisplaySize(
+		RtxVsrSize source,
+		RtxVsrSize viewport,
+		double dpr,
+		double scale) {
+	if (source.isEmpty() || viewport.isEmpty() || dpr <= 0.) {
+		return {};
+	}
+	auto factor = std::min(
+		double(viewport.width) / source.width,
+		double(viewport.height) / source.height);
+	if (scale < 0.) {
+		scale = std::min(2560. / source.width, 1440. / source.height);
+	}
+	if (scale > 0.) {
+		factor = std::min(factor, scale / dpr);
+	}
+	return {
+		std::max(1, int(std::round(source.width * factor))),
+		std::max(1, int(std::round(source.height * factor))),
+	};
 }
 
 enum class RtxVsrRejectReason {

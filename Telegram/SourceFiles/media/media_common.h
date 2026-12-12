@@ -26,6 +26,14 @@ enum class OrderMode {
 	Shuffle,
 };
 
+enum class VideoDisplayAction {
+	Original,
+	Qhd,
+	Fit,
+	Smaller,
+	Larger,
+};
+
 struct VideoQuality {
 	uint32 manual : 1 = 0;
 	uint32 height : 30 = 0;

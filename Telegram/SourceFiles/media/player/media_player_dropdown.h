@@ -148,6 +148,7 @@ public:
 	void reloadFromLookup();
 	void setQualities(std::vector<VideoQuality> qualities);
 	void setApplySpeed(Fn<void(float64)> apply);
+	void setDisplayAction(Fn<void(VideoDisplayAction)> action);
 
 private:
 	void fillMenu(not_null<Ui::DropdownMenu*> menu) override;
@@ -185,6 +186,7 @@ private:
 	std::vector<VideoQuality> _qualities;
 	Fn<VideoQuality()> _lookupQuality;
 	Fn<void(VideoQuality)> _changeQuality;
+	Fn<void(VideoDisplayAction)> _displayAction;
 	rpl::variable<VideoQuality> _quality;
 
 };

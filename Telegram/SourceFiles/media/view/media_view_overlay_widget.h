@@ -257,6 +257,7 @@ private:
 	float64 playbackControlsCurrentSpeed(bool lastNonDefault) override;
 	std::vector<VideoQuality> playbackControlsQualities() override;
 	VideoQuality playbackControlsCurrentQuality() override;
+	void playbackControlsDisplay(VideoDisplayAction action) override;
 	void playbackControlsQualityChanged(VideoQuality quality) override;
 	void playbackControlsToFullScreen() override;
 	void playbackControlsFromFullScreen() override;
@@ -716,6 +717,7 @@ private:
 	bool _streamingStartPaused = false;
 	bool _fullScreenVideo = false;
 	int _fullScreenZoomCache = 0;
+	double _videoScale = 1.; // Physical source multiplier, 0 fits, -1 selects QHD.
 	float64 _lastPositiveVolume = 1.;
 
 	std::unique_ptr<GroupThumbs> _groupThumbs;
