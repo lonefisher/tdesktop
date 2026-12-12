@@ -1730,7 +1730,9 @@ Streaming::FrameWithInfo OverlayWidget::videoFrameWithInfo(
 Streaming::RtxFgPlan OverlayWidget::frameGenerationPlan() const {
 	auto clock = Streaming::RtxFgClock();
 	clock.enabled = Streaming::RtxVideoFrameGenerationEnabled();
-	if (!clock.enabled || !_streamed) {
+	if (!clock.enabled
+		|| !_streamed
+		|| !_streamed->instance.player().ready()) {
 		return Streaming::PlanRtxFrameGeneration(clock);
 	}
 	clock.supported = Streaming::RtxVideoFrameGenerationSupported();
@@ -1769,7 +1771,9 @@ Streaming::RtxFgPlan OverlayWidget::frameGenerationPlan() const {
 
 void OverlayWidget::scheduleFrameGeneration() {
 	_frameGenerationTimer.cancel();
-	if (!_streamed || !videoShown()) {
+	if (!videoShown()
+		|| !_streamed->instance.player().ready()
+		|| !Streaming::RtxVideoFrameGenerationEnabled()) {
 		_fgWaitSince = 0;
 		return;
 	}
