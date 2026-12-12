@@ -161,6 +161,63 @@ void TestGates() {
 		"over 4K long edge skips");
 }
 
+void TestPublishedPair() {
+	struct Frame {
+		std::int64_t position;
+		std::int64_t display;
+		std::int64_t displayed;
+	};
+	constexpr auto unknown = -1000;
+	constexpr auto finished = 100000;
+	const auto previous = Frame{ 100, 10000, 10001 };
+	const auto next = Frame{ 142, 10042, unknown };
+	const auto ready = [&](Frame a, Frame b) {
+		return RtxFgPairReady(a, b, unknown, finished);
+	};
+	Check(ready(previous, next), "displayed previous plus published next");
+	Check(!ready(next, previous), "reversed pair");
+	Check(!ready({ 100, 10000, unknown }, next), "undisplayed previous");
+	Check(!ready({ 100, unknown, -1 }, next), "cover has no clock");
+	Check(!ready(previous, { 142, 10042, 10042 }), "already displayed next");
+	Check(!ready(previous, { 142, unknown, unknown }), "unscheduled next");
+	Check(!ready(previous, { finished, 10042, unknown }), "end marker");
+	Check(!ready(previous, { unknown, 10042, unknown }), "unknown position");
+
+	for (const auto gap : { 16, 17, 41, 42 }) {
+		auto clock = PlayingClock();
+		clock.refreshMs = 7;
+		clock.nextDisplay = clock.previousDisplay + gap;
+		clock.nextPosition = clock.previousPosition + gap;
+		clock.now = clock.previousDisplay;
+		const auto start = PlanRtxFrameGeneration(clock);
+		Check(start.decision == RtxFgDecision::ShowSource, "source paint");
+		Check(start.nextWake == clock.now + 7, "143Hz first wake");
+		clock.now = start.nextWake;
+		Check(PlanRtxFrameGeneration(clock).decision
+			== RtxFgDecision::Interpolate, "143Hz intermediate paint");
+
+		clock.generationMs = 11;
+		clock.now = clock.previousDisplay;
+		const auto early = PlanRtxFrameGeneration(clock);
+		Check(early.decision == RtxFgDecision::ShowSource, "source first");
+		Check(early.nextWake == clock.now + 1, "slow generator wakes early");
+		clock.now = early.nextWake;
+		const auto sample = PlanRtxFrameGeneration(clock);
+		Check(sample.pictureTime == clock.previousPosition + 7,
+			"sample for intended refresh");
+		clock.now = clock.nextDisplay - 5;
+		Check(PlanRtxFrameGeneration(clock).decision == RtxFgDecision::ShowSource,
+			"avoid predicted late sample");
+		clock.pair = false;
+		clock.waitingSince = clock.now;
+		Check(PlanRtxFrameGeneration(clock).nextWake == clock.now + 1,
+			"first poll accounts for generation");
+		++clock.now;
+		Check(PlanRtxFrameGeneration(clock).nextWake == clock.now + 7,
+			"stalled pair does not spin");
+	}
+}
+
 void TestTimingAndSync() {
 	const auto mid = PlanRtxFrameGeneration(PlayingClock());
 	Check(mid.decision == RtxFgDecision::Interpolate, "24fps midpoint interpolates");
@@ -266,6 +323,7 @@ void TestTimingAndSync() {
 int main() {
 	TestPrefAndSession();
 	TestGates();
+	TestPublishedPair();
 	TestTimingAndSync();
 	if (Failed) {
 		std::fprintf(stderr, "%d checks failed\n", Failed);

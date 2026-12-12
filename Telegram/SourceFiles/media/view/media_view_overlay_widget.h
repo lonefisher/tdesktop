@@ -80,6 +80,7 @@ namespace Media::Streaming {
 struct Information;
 struct Update;
 struct FrameWithInfo;
+struct InterpolationAnchors;
 enum class Error;
 } // namespace Media::Streaming
 
@@ -467,7 +468,8 @@ private:
 
 	void updatePlaybackState();
 	void scheduleFrameGeneration();
-	[[nodiscard]] Streaming::RtxFgPlan frameGenerationPlan() const;
+	[[nodiscard]] Streaming::RtxFgPlan frameGenerationPlan(
+		Streaming::InterpolationAnchors &anchors) const;
 	void refreshSystemMediaControls();
 	void finishSystemMediaControls();
 	[[nodiscard]] QImage systemMediaControlsThumbnail() const;
@@ -901,6 +903,8 @@ private:
 	base::Timer _frameStepThrottle;
 	base::Timer _frameGenerationTimer;
 	crl::time _fgWaitSince = 0;
+	bool _fgSourcePending = false;
+	mutable crl::time _lastGenerationMs = 0;
 	mutable crl::time _lastEnhanceMs = 0;
 	mutable crl::time _enhanceInputSkipLogMs = 0;
 	int _frameStepPending = 0;

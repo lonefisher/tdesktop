@@ -1619,14 +1619,20 @@ Streaming::FrameWithInfo OverlayWidget::videoFrameWithInfo(
 			.index = -2,
 			.alpha = _streamed->instance.info().video.alpha,
 		};
-	const auto generated = frameGenerationPlan();
+	auto anchors = Streaming::InterpolationAnchors();
+	const auto generated = _fgSourcePending
+		? Streaming::RtxFgPlan()
+		: frameGenerationPlan(anchors);
 	if (generated.decision == Streaming::RtxFgDecision::Interpolate) {
-		const auto anchors = _streamed->instance.interpolationAnchors();
+		const auto started = crl::now();
 		auto image = Streaming::RtxGeneratedFrame(
 			anchors.previous,
 			anchors.next,
 			generated.timestep);
 		if (!image.isNull()) {
+			if (const auto elapsed = crl::now() - started; elapsed > 0) {
+				_lastGenerationMs = elapsed;
+			}
 			info.image = std::move(image);
 			info.yuv = nullptr;
 			info.nativeFrame = nullptr;
@@ -1727,7 +1733,8 @@ Streaming::FrameWithInfo OverlayWidget::videoFrameWithInfo(
 	return info;
 }
 
-Streaming::RtxFgPlan OverlayWidget::frameGenerationPlan() const {
+Streaming::RtxFgPlan OverlayWidget::frameGenerationPlan(
+		Streaming::InterpolationAnchors &anchors) const {
 	auto clock = Streaming::RtxFgClock();
 	clock.enabled = Streaming::RtxVideoFrameGenerationEnabled();
 	if (!clock.enabled
@@ -1746,9 +1753,16 @@ Streaming::RtxFgPlan OverlayWidget::frameGenerationPlan() const {
 	const auto screen = _window->screen();
 	const auto hz = screen ? int(screen->refreshRate() + 0.5) : 0;
 	clock.refreshMs = (hz >= 24) ? ((1000 + (hz / 2)) / hz) : 0;
+	if (clock.supported && !clock.blocked && clock.playing
+		&& Streaming::RtxFgViewerQualifies(
+			clock.fullscreen,
+			clock.windowWidth,
+			clock.windowHeight)) {
+		anchors = _streamed->instance.interpolationAnchors();
+	}
 	clock.now = crl::now();
+	clock.generationMs = int(_lastGenerationMs);
 	clock.waitingSince = _fgWaitSince;
-	const auto anchors = _streamed->instance.interpolationAnchors();
 	clock.pair = anchors.valid;
 	if (anchors.valid) {
 		clock.alpha = anchors.alpha;
@@ -1777,17 +1791,19 @@ void OverlayWidget::scheduleFrameGeneration() {
 		_fgWaitSince = 0;
 		return;
 	}
-	const auto anchors = _streamed->instance.interpolationAnchors();
-	if (anchors.valid) {
-		_fgWaitSince = 0;
-	} else if (!_fgWaitSince) {
+	if (!_fgWaitSince) {
 		_fgWaitSince = crl::now();
 	}
-	const auto plan = frameGenerationPlan();
+	auto anchors = Streaming::InterpolationAnchors();
+	const auto plan = frameGenerationPlan(anchors);
+	if (anchors.valid) {
+		_fgWaitSince = 0;
+	}
 	const auto now = crl::now();
-	if (plan.nextWake > now) {
+	// Do not lose a one-millisecond wake if planning crossed a clock tick.
+	if (plan.nextWake > 0 && (!anchors.valid || now < anchors.nextDisplay)) {
 		const auto delay = Streaming::NextEnhancementWakeMs(
-			int(plan.nextWake - now),
+			std::max(1, int(plan.nextWake - now)),
 			int(_lastEnhanceMs));
 		if (delay > 0) {
 			_frameGenerationTimer.callOnce(delay);
@@ -1862,6 +1878,9 @@ void OverlayWidget::clearStreaming(bool savePosition) {
 	}
 	_fullScreenVideo = false;
 	_streamed = nullptr;
+	Streaming::RtxFrameGenerationNoteClip(0);
+	_lastGenerationMs = 0;
+	_fgSourcePending = false;
 	_fgWaitSince = 0;
 	_frameGenerationTimer.cancel();
 	Streaming::RtxDlssNrNoteNewClip();
@@ -5750,6 +5769,9 @@ void OverlayWidget::handleStreamingUpdate(Streaming::Update &&update) {
 		Core::App().updateNonIdle();
 		updatePlaybackState();
 		_streamedPosition = update.position;
+		_fgSourcePending = true;
+		// A new source frame starts a fresh, bounded wait for its successor.
+		_fgWaitSince = 0;
 		scheduleFrameGeneration();
 	}, [&](PreloadedAudio) {
 		updatePlaybackState();
@@ -6984,6 +7006,7 @@ void OverlayWidget::paint(not_null<Renderer*> renderer) {
 	if (contentShown()) {
 		if (videoShown()) {
 			renderer->paintTransformedVideoFrame(contentGeometry());
+			_fgSourcePending = false;
 			if (_streamed->instance.player().ready()) {
 				_streamed->instance.markFrameShown();
 				if (_stories) {
