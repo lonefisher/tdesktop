@@ -1738,6 +1738,7 @@ PRIVATE
     media/streaming/media_streaming_rtx_fg.cpp
     media/streaming/media_streaming_rtx_fg.h
     media/streaming/media_streaming_rtx_fg_plan.h
+    media/streaming/media_streaming_rtx_hdr_win.h
     media/streaming/media_streaming_rtx_vsr.cpp
     media/streaming/media_streaming_rtx_vsr.h
     media/streaming/media_streaming_rtx_vsr_plan.h
