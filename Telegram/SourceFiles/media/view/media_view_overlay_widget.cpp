@@ -1706,9 +1706,9 @@ Streaming::FrameWithInfo OverlayWidget::videoFrameWithInfo(
 		request.controlHoles = screenHoles;
 	}
 #endif // Q_OS_WIN
-	if (Streaming::EnhancementYieldsToInput(ViewerInputPending())) {
+	if (Streaming::EnhancementYieldsToInput(ViewerInputPending())
+		&& Streaming::RtxHdrYieldToInput(info, request)) {
 		noteEnhanceSkipInput();
-		Streaming::RtxHdrReleaseWindow(quintptr(widget()->window()->winId()));
 		return info;
 	}
 	const auto started = crl::now();

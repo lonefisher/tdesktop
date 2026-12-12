@@ -302,11 +302,43 @@ void TestPackAndBlank() {
 	Check(!RtxOutputRejectedAsBlank(200, 1), "visible output kept");
 }
 
+void TestHdrContinuity() {
+	for (const auto driver : { false, true }) {
+		Check(ChooseRtxHdrBackend(true, driver) == RtxHdrBackend::Ngx,
+			"NGX availability does not follow the driver video preference");
+	}
+	Check(ChooseRtxHdrBackend(false, true) == RtxHdrBackend::Driver,
+		"driver path is still usable without NGX");
+	Check(ChooseRtxHdrBackend(false, false) == RtxHdrBackend::None,
+		"no false HDR capability");
+	auto held = false;
+	auto renders = 0;
+	for (auto i = 0; i != 100; ++i) {
+		const auto action = RtxHdrOnInput(true, true, held);
+		Check(action != RtxHdrInputAction::Release, "input never reveals SDR");
+		held = action == RtxHdrInputAction::Hold;
+		renders += (action == RtxHdrInputAction::Render);
+	}
+	Check(renders == 50, "continuous input cannot freeze video");
+	Check(RtxHdrOnInput(true, false, false) == RtxHdrInputAction::Render,
+		"redraw changed geometry or control cutouts");
+	Check(RtxHdrOnInput(false, true, true) == RtxHdrInputAction::Release,
+		"release on menu, stream change or SDR display");
+	auto session = ResetRtxVsrSession();
+	session = NoteRtxHdrResult(session, RtxVsrBackendResult::Ok);
+	session = NoteRtxHdrResult(session, RtxVsrBackendResult::Failed);
+	for (auto i = 0; i != 100; ++i) {
+		session = NoteRtxHdrResult(session, RtxVsrBackendResult::Ok);
+		Check(RtxVsrBlocked(session), "no per-frame retries after HDR failure");
+	}
+	Check(!RtxVsrBlocked(ResetRtxVsrSession()), "fresh stream may retry");
+}
+
 void TestHdrPlan() {
 	Check(
 		std::string(kRtxVideoHdrPref) == "fishgram/rtx_video_hdr",
 		"hdr pref key");
-	Check(kRtxVideoHdrDefault, "hdr default follows the driver");
+	Check(kRtxVideoHdrDefault, "hdr preference defaults on");
 	Check(
 		RtxBoolPrefEnabled(false, false, kRtxVideoHdrDefault),
 		"missing hdr pref stays on");
@@ -446,6 +478,7 @@ int main() {
 	TestSession();
 	TestPackAndBlank();
 	TestHdrPlan();
+	TestHdrContinuity();
 	if (Failed) {
 		std::fprintf(stderr, "%d checks failed\n", Failed);
 		return 1;

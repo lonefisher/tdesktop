@@ -404,6 +404,43 @@ enum class RtxVsrRejectReason {
 	return (sourceMax > 16) && (outputMax == 0);
 }
 
+enum class RtxHdrBackend { None, Ngx, Driver };
+
+[[nodiscard]] inline RtxHdrBackend ChooseRtxHdrBackend(
+		bool ngxAvailable,
+		bool driverEnabled) {
+	return ngxAvailable
+		? RtxHdrBackend::Ngx
+		: driverEnabled ? RtxHdrBackend::Driver : RtxHdrBackend::None;
+}
+
+// Yield one paint without uncovering the SDR underlay. Never retain an old
+// frame across owners, geometry/control changes, or a suspended presentation.
+enum class RtxHdrInputAction { Release, Hold, Render };
+
+[[nodiscard]] inline RtxHdrInputAction RtxHdrOnInput(
+		bool eligible,
+		bool samePresentation,
+		bool alreadyHeld) {
+	return !eligible
+		? RtxHdrInputAction::Release
+		: (samePresentation && !alreadyHeld)
+		? RtxHdrInputAction::Hold
+		: RtxHdrInputAction::Render;
+}
+
+[[nodiscard]] inline RtxVsrSession NoteRtxHdrResult(
+		RtxVsrSession session,
+		RtxVsrBackendResult result) {
+	// Once an HDR frame fails, do not alternate between SDR and HDR on
+	// successive paints. A new stream or explicit toggle retries the backend.
+	if (result == RtxVsrBackendResult::Failed) {
+		session.state = RtxVsrSessionState::Blocked;
+		return session;
+	}
+	return NoteRtxVsrResult(session, result);
+}
+
 enum class RtxHdrDecision {
 	Skip,
 	ToneMap,

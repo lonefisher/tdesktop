@@ -1010,7 +1010,7 @@ void BuildPerformanceSection(SectionBuilder &builder) {
 		builder.addDividerText(tr::lng_fishgram_rtx_fg_about());
 	}
 
-	if (Media::Streaming::RtxVideoHdrSupported()) {
+	if (Media::Streaming::RtxVideoHdrConfigurable()) {
 		const auto hdr = builder.addButton({
 			.id = u"advanced/rtx_hdr"_q,
 			.title = tr::lng_fishgram_rtx_hdr(),
