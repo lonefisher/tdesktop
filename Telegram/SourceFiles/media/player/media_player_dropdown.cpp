@@ -965,7 +965,27 @@ void SpeedController::setQuality(VideoQuality quality) {
 	_changeQuality(quality);
 }
 
+void SpeedController::setDisplayAction(Fn<void(VideoDisplayAction)> action) {
+	_displayAction = std::move(action);
+}
+
 void SpeedController::fillMenu(not_null<Ui::DropdownMenu*> menu) {
+	if (_displayAction) {
+		const auto add = [&](QString text, VideoDisplayAction choice) {
+			menu->addAction(base::make_unique_q<Ui::Menu::Action>(
+				menu->menu(),
+				_st.menu.qualityMenu,
+				Ui::Menu::CreateAction(menu, text, [=] { _displayAction(choice); }),
+				nullptr,
+				nullptr));
+		};
+		add(u"显示 · 原始大小"_q, VideoDisplayAction::Original);
+		add(u"显示 · 2K (1440p)"_q, VideoDisplayAction::Qhd);
+		add(u"显示 · 适合窗口"_q, VideoDisplayAction::Fit);
+		add(u"显示 · 缩小 −"_q, VideoDisplayAction::Smaller);
+		add(u"显示 · 放大 +"_q, VideoDisplayAction::Larger);
+		menu->menu()->addSeparator(&_st.menu.dropdown.menu.separator);
+	}
 	if (_lookup) {
 		FillSpeedMenu(
 			menu->menu(),

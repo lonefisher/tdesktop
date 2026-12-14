@@ -92,6 +92,7 @@ struct RtxFgClock {
 	std::int64_t nextPosition = 0;
 	std::int64_t now = 0;
 	int refreshMs = 0;
+	int generationMs = 0;
 	std::int64_t waitingSince = 0;
 };
 
@@ -194,9 +195,30 @@ struct RtxFgClock {
 	return previousPosition + std::int64_t(std::llround(span * timestep));
 }
 
+// The producer publishes an undelivered next frame. The consumer still owns
+// the displayed previous frame until markFrameShown advances the ring.
+template <typename Frame>
+[[nodiscard]] inline bool RtxFgPairReady(
+		const Frame &previous,
+		const Frame &next,
+		std::int64_t unknown,
+		std::int64_t finished) {
+	return previous.displayed != unknown
+		&& previous.display != unknown
+		&& previous.position != unknown
+		&& previous.position != finished
+		&& next.displayed == unknown
+		&& next.display != unknown
+		&& next.position != unknown
+		&& next.position != finished;
+}
+
 [[nodiscard]] inline RtxFgPlan PlanRtxFrameGeneration(const RtxFgClock &clock) {
 	auto plan = RtxFgPlan();
 	const auto refresh = RtxFgRefreshMs(clock.refreshMs);
+	// Generation runs synchronously. Start early enough for the intended
+	// refresh, but always leave the event loop at least one millisecond.
+	const auto lead = std::clamp(clock.generationMs, 0, refresh - 1);
 	const auto stop = [&](RtxFgReason reason) {
 		plan.reason = reason;
 		return plan;
@@ -224,7 +246,9 @@ struct RtxFgClock {
 		if (clock.waitingSince > 0
 			&& clock.now >= clock.waitingSince
 			&& (clock.now - clock.waitingSince) < kRtxFgMaxGapMs) {
-			plan.nextWake = clock.now + refresh;
+			// Only accelerate the first poll, never spin on a stalled decoder.
+			plan.nextWake = clock.now + refresh
+				- ((clock.now == clock.waitingSince) ? lead : 0);
 		}
 		return plan;
 	}
@@ -248,17 +272,21 @@ struct RtxFgClock {
 	if (gap < minGap) {
 		return stop(RtxFgReason::GapShort);
 	}
+	const auto sample = clock.now + lead;
 	const auto inside = (clock.now > clock.previousDisplay)
-		&& (clock.now < clock.nextDisplay);
-	if (inside && (clock.now + refresh) < clock.nextDisplay) {
-		plan.nextWake = clock.now + refresh;
+		&& (sample < clock.nextDisplay);
+	// A source paint can land exactly on the anchor. Arm the first
+	// intermediate paint even though this paint must show the source.
+	const auto wake = std::max(clock.now, clock.previousDisplay) + refresh;
+	if (wake < clock.nextDisplay) {
+		plan.nextWake = wake - lead;
 	}
 	if (!inside) {
 		plan.reason = RtxFgReason::Endpoint;
 		return plan;
 	}
 	const auto timestep = float(
-		double(clock.now - clock.previousDisplay) / double(gap));
+		double(sample - clock.previousDisplay) / double(gap));
 	const auto endpoint = (timestep * 1000.f) < float(kRtxFgEndpointMilli)
 		|| (timestep * 1000.f) > float(1000 - kRtxFgEndpointMilli);
 	if (endpoint) {

@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/debug_log.h"
 #include "data/data_peer_values.h"
 #include "media/streaming/media_streaming_common.h"
+#include "media/streaming/media_streaming_rtx_fg.h"
 #include "media/view/media_view_video_stream.h"
 #include "platform/platform_overlay_widget.h"
 #include "ui/rhi/rhi_shader.h"
@@ -644,6 +645,9 @@ void OverlayWidget::RendererRhi::render(
 			cb->setVertexInput(0, 1, &vbufBinding);
 		}
 		cb->draw(4);
+		if (cmd.imageKey) {
+			Streaming::RtxFrameGenerationNoteDraw(cmd.imageKey);
+		}
 	}
 	_drawCommands.clear();
 
@@ -1659,12 +1663,16 @@ void OverlayWidget::RendererRhi::paintTransformedStaticContent(
 
 	const auto blend = (geometry.roundRadius > 0.)
 		|| (semiTransparent && !fillTransparentBackground);
+	const auto before = _drawCommands.size();
 	drawContentQuad(
 		_rgbaTextures[index],
 		coords,
 		geometry,
 		fillTransparentBackground,
 		blend);
+	if (_drawCommands.size() != before) {
+		_drawCommands.back().imageKey = cacheKey;
+	}
 	paintRecognitionOverlay(image, geometry);
 }
 

@@ -38,6 +38,8 @@ void RtxNotePresentation(
 [[nodiscard]] bool RtxVideoHdrEnabled();
 [[nodiscard]] rpl::producer<bool> RtxVideoHdrEnabledValue();
 [[nodiscard]] bool RtxVideoHdrSupported();
+// Allow editing the preference during asynchronous driver discovery.
+[[nodiscard]] bool RtxVideoHdrConfigurable();
 [[nodiscard]] bool RtxWindowOnHdrDisplay(quintptr windowId);
 void RtxVideoHdrSetEnabled(bool enabled);
 void RtxVideoHdrNoteToggled(bool enabled);
@@ -59,6 +61,9 @@ struct RtxEnhanceRequest {
 
 };
 
+[[nodiscard]] bool RtxHdrYieldToInput(
+	const FrameWithInfo &frame,
+	const RtxEnhanceRequest &request);
 [[nodiscard]] bool RtxHdrOverlayIncludesNr();
 
 [[nodiscard]] QRect RtxScreenRect(

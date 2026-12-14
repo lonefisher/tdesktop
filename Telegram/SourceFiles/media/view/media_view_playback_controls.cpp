@@ -272,9 +272,7 @@ PlaybackControls::PlaybackControls(
 , _playbackProgress(std::make_unique<PlaybackProgress>())
 , _volumeToggle(this, st::mediaviewVolumeToggle)
 , _volumeController(this, st::mediaviewPlayback)
-, _speedToggle((_speedControllable || !_qualitiesList.empty())
-	? object_ptr<Player::SettingsButton>(this, st::mediaviewSpeedButton)
-	: nullptr)
+, _speedToggle(this, st::mediaviewSpeedButton)
 , _fullScreenToggle(this, st::mediaviewFullScreenButton)
 , _pictureInPicture(this, st::mediaviewPipButton)
 , _playedAlready(this, st::mediaviewPlayProgressLabel)
@@ -306,6 +304,9 @@ PlaybackControls::PlaybackControls(
 		fadeUpdated(opacity);
 	});
 
+	_speedController->setDisplayAction([=](VideoDisplayAction action) {
+		_delegate->playbackControlsDisplay(action);
+	});
 	_speedToggle->setSpeed(_speedControllable
 		? _delegate->playbackControlsCurrentSpeed(false)
 		: 1.);
