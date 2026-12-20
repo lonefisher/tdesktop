@@ -18,9 +18,7 @@ struct ID3D12Resource;
 
 namespace Media::Streaming {
 
-// Driver NGX, D3D11 ABI. No application-local DLLs or driver profile writes.
-// Feature 14 and its parameters follow Veyra-NRVideo v2.2.5 TrueHdrBackend.
-// Keep the MSVC overload order of NVSDK_NGX_Parameter (NGX API 1.5).
+// https://github.com/Likely7/Veyra-NRVideo/blob/4be50a12a51dbb874a9f973ce7451ea610d8d710/src/ngx/TrueHdrBackend.cpp
 class RtxTrueHdr final {
 public:
 	RtxTrueHdr() = default;
@@ -40,7 +38,6 @@ public:
 				return Status::Unavailable;
 			}
 			_device = device;
-			// Driver startup can take seconds. Never wait for it during paint.
 			_init = std::async(std::launch::async, [this, cache = std::move(cache)] {
 				return initialize(cache.c_str());
 			});
@@ -107,8 +104,7 @@ public:
 			_params = nullptr;
 		}
 		if (_initialized) {
-			// ReleaseFeature can enqueue work on our dedicated D3D11 context.
-			// Flush AFTER releasing the feature, before tearing down the core.
+			// Flush work queued by ReleaseFeature before shutting down NGX.
 			Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
 			_device->GetImmediateContext(&context);
 			context->ClearState();
@@ -219,4 +215,4 @@ private:
 	bool _available = false;
 };
 
-} // namespace Media::Streaming
+}

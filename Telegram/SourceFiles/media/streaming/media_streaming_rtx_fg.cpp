@@ -153,24 +153,11 @@ struct LogState {
 	std::uintptr_t clip = 0;
 	unsigned skips = 0;
 	bool active = false;
-	unsigned plans = 0;
-	unsigned runs = 0;
-	unsigned generated = 0;
-	unsigned drawn = 0;
-	qint64 pendingKey = 0;
 };
 
 LogState &Logs() {
 	static auto state = LogState();
 	return state;
-}
-
-void LogCounts(const LogState &logs) {
-	LOG(("FG Debug: paint-plans=%1 runs=%2 generated=%3 direct-draws=%4"
-		).arg(logs.plans
-		).arg(logs.runs
-		).arg(logs.generated
-		).arg(logs.drawn));
 }
 
 [[nodiscard]] bool NvidiaAdapterPresent() {
@@ -360,11 +347,9 @@ public:
 		if (logs.clip == clip) {
 			return;
 		}
-		if (logs.plans) {
-			LogCounts(logs);
-		}
-		logs = LogState();
 		logs.clip = clip;
+		logs.skips = 0;
+		logs.active = false;
 		_cache = Cache();
 	}
 
@@ -381,9 +366,6 @@ public:
 			return;
 		}
 		logs.skips |= bit;
-		if (reason == RtxFgReason::NotPlaying && logs.plans) {
-			LogCounts(logs);
-		}
 		LOG(("FG Debug: skip reason=%1 size=%2x%3"
 			).arg(QString::fromLatin1(RtxFgReasonName(reason))
 			).arg(width
@@ -406,8 +388,6 @@ public:
 		if (!supported()) {
 			return {};
 		}
-		auto &logs = Logs();
-		++logs.plans;
 		const auto bucket = int(std::lround(timestep * 100.f));
 		if (_cache.valid
 			&& _cache.size == previous.size()
@@ -428,12 +408,8 @@ public:
 			|| _runtime.setF32(_effect, "Timestep", timestep) != kNvSuccess
 			|| _runtime.setU32(_effect, "ShotChange", 0) != kNvSuccess
 			|| _runtime.setImage(_effect, "SrcImage0", &_previous) != kNvSuccess
-			|| _runtime.setImage(_effect, "SrcImage1", &_next) != kNvSuccess) {
-			finish(RtxFgBackendResult::Failed);
-			return {};
-		}
-		++logs.runs;
-		if (_runtime.run(_effect, 0) != kNvSuccess) {
+			|| _runtime.setImage(_effect, "SrcImage1", &_next) != kNvSuccess
+			|| _runtime.run(_effect, 0) != kNvSuccess) {
 			finish(RtxFgBackendResult::Failed);
 			return {};
 		}
@@ -452,8 +428,6 @@ public:
 		_cache.bucket = bucket;
 		_cache.previousKey = previous.cacheKey();
 		_cache.nextKey = next.cacheKey();
-		++logs.generated;
-		logs.pendingKey = image.cacheKey();
 		_cache.image = image;
 		return image;
 	}
@@ -746,22 +720,6 @@ void RtxFrameGenerationNoteClip(std::uintptr_t clip) {
 	if (clip) {
 		return;
 	}
-#endif // Q_OS_WIN
-}
-
-void RtxFrameGenerationNoteDraw(std::int64_t imageKey) {
-#if defined Q_OS_WIN
-	auto &logs = Logs();
-	if (imageKey && imageKey == logs.pendingKey) {
-		// Count each raw FG image once, after its renderer issues the draw.
-		// Subsequent HDR/VSR/NR conversions and scanout are not measured.
-		logs.pendingKey = 0;
-		if (++logs.drawn == 1 || (logs.drawn % 300) == 0) {
-			LogCounts(logs);
-		}
-	}
-#else // Q_OS_WIN
-	(void)imageKey;
 #endif // Q_OS_WIN
 }
 

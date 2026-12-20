@@ -959,7 +959,6 @@ private:
 			&kNvidiaTrueHdrInterface,
 			UINT(sizeof(hdrFlag)),
 			&hdrFlag);
-		// This flag is only the driver-controlled path, not NGX capability.
 		_driverHdr = SUCCEEDED(hdrHr) && hdrFlag == 1u;
 		processor->Release();
 		enumerator->Release();
@@ -1894,8 +1893,6 @@ private:
 		_context->CopyResource(buffer, hdrResult());
 		buffer->Release();
 		const auto result = _swap->Present(0, 0);
-		// A newly created popup is still hidden on the first Present.
-		// Occlusion is temporary and is not proof of a visible HDR frame.
 		_hdrOccluded = (result == DXGI_STATUS_OCCLUDED);
 		return result == S_OK || _hdrOccluded;
 	}
@@ -2021,15 +2018,10 @@ private:
 			hidePopup(hwnd);
 			return false;
 		}
-		// The driver keeps stream extensions on a reused processor. A VSR
-		// toggle need not change the target size, so dimensions alone are
-		// insufficient to decide whether we can reuse this HDR processor.
 		if (_hdrOutput && _hdrWithVsr != vsr) {
 			releaseProcessor();
 		}
 		_hdrWithVsr = vsr;
-		// DXGI_SCALING_STRETCH maps the intermediate surface to the popup.
-		// Keep its on-screen size independent of VSR and of the HDR backend.
 		if (!ensurePopup(hwnd, request.videoScreenPx)
 			|| !ensureSwap(output.width, output.height)
 			|| !ensureProcessor(source, output, true)) {
@@ -2342,9 +2334,9 @@ bool RtxVideoHdrSupported() {
 bool RtxVideoHdrConfigurable() {
 #if defined Q_OS_WIN
 	return Processor::Instance().hdrConfigurable();
-#else // Q_OS_WIN
+#else
 	return false;
-#endif // Q_OS_WIN
+#endif
 }
 
 void RtxVideoHdrNoteToggled(bool enabled) {
@@ -2429,9 +2421,9 @@ bool RtxHdrYieldToInput(
 		const RtxEnhanceRequest &request) {
 #if defined Q_OS_WIN
 	return Processor::Instance().yieldToInput(frame, request);
-#else // Q_OS_WIN
+#else
 	return true;
-#endif // Q_OS_WIN
+#endif
 }
 
 bool RtxHdrOverlayIncludesNr() {

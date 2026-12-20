@@ -927,6 +927,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_settings_performance" = "Performance";
 "lng_settings_enable_hwaccel" = "Hardware accelerated video decoding";
 "lng_fishgram_video_enhance" = "视频增强";
+"lng_fishgram_display_original" = "Display · Original size";
+"lng_fishgram_display_qhd" = "Display · 2K (1440p)";
+"lng_fishgram_display_fit" = "Display · Fit to window";
+"lng_fishgram_display_smaller" = "Display · Zoom out −";
+"lng_fishgram_display_larger" = "Display · Zoom in +";
 "lng_fishgram_rtx_vsr" = "NVIDIA RTX video super resolution";
 "lng_fishgram_rtx_vsr_about" = "On supported NVIDIA GPUs, this follows the video super resolution setting in the NVIDIA app. Turn it off here to keep normal playback. If the driver cannot enable it, playback stays the same.";
 "lng_fishgram_rtx_hdr" = "NVIDIA RTX video HDR";

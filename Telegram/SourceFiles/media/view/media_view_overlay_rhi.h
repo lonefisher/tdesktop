@@ -170,7 +170,6 @@ private:
 		QRhiShaderResourceBindings *srb = nullptr;
 		int vertexIndex = 0;
 		bool fillVertex = false;
-		qint64 imageKey = 0;
 	};
 	std::vector<DrawCommand> _drawCommands;
 	std::vector<QRhiShaderResourceBindings*> _perDrawSrbs;

@@ -12,7 +12,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_peer_values.h" // AmPremiumValue.
 #include "media/stories/media_stories_view.h"
 #include "media/streaming/media_streaming_common.h"
-#include "media/streaming/media_streaming_rtx_fg.h"
 #include "media/view/media_view_video_stream.h"
 #include "platform/platform_overlay_widget.h"
 #include "ui/gl/gl_shader.h"
@@ -592,7 +591,6 @@ void OverlayWidget::RendererGL::paintTransformedStaticContent(
 		geometry,
 		fillTransparentBackground,
 		textureRect);
-	Streaming::RtxFrameGenerationNoteDraw(cacheKey);
 
 	if (_owner->_recognitionResult.success
 		&& !_owner->_recognitionResult.items.empty()

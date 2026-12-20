@@ -979,11 +979,11 @@ void SpeedController::fillMenu(not_null<Ui::DropdownMenu*> menu) {
 				nullptr,
 				nullptr));
 		};
-		add(u"显示 · 原始大小"_q, VideoDisplayAction::Original);
-		add(u"显示 · 2K (1440p)"_q, VideoDisplayAction::Qhd);
-		add(u"显示 · 适合窗口"_q, VideoDisplayAction::Fit);
-		add(u"显示 · 缩小 −"_q, VideoDisplayAction::Smaller);
-		add(u"显示 · 放大 +"_q, VideoDisplayAction::Larger);
+		add(tr::lng_fishgram_display_original(tr::now), VideoDisplayAction::Original);
+		add(tr::lng_fishgram_display_qhd(tr::now), VideoDisplayAction::Qhd);
+		add(tr::lng_fishgram_display_fit(tr::now), VideoDisplayAction::Fit);
+		add(tr::lng_fishgram_display_smaller(tr::now), VideoDisplayAction::Smaller);
+		add(tr::lng_fishgram_display_larger(tr::now), VideoDisplayAction::Larger);
 		menu->menu()->addSeparator(&_st.menu.dropdown.menu.separator);
 	}
 	if (_lookup) {

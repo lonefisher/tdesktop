@@ -1800,7 +1800,6 @@ void OverlayWidget::scheduleFrameGeneration() {
 		_fgWaitSince = 0;
 	}
 	const auto now = crl::now();
-	// Do not lose a one-millisecond wake if planning crossed a clock tick.
 	if (plan.nextWake > 0 && (!anchors.valid || now < anchors.nextDisplay)) {
 		const auto delay = Streaming::NextEnhancementWakeMs(
 			std::max(1, int(plan.nextWake - now)),
@@ -5770,7 +5769,6 @@ void OverlayWidget::handleStreamingUpdate(Streaming::Update &&update) {
 		updatePlaybackState();
 		_streamedPosition = update.position;
 		_fgSourcePending = true;
-		// A new source frame starts a fresh, bounded wait for its successor.
 		_fgWaitSince = 0;
 		scheduleFrameGeneration();
 	}, [&](PreloadedAudio) {

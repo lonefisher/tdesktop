@@ -719,7 +719,7 @@ private:
 	bool _streamingStartPaused = false;
 	bool _fullScreenVideo = false;
 	int _fullScreenZoomCache = 0;
-	double _videoScale = 1.; // Physical source multiplier, 0 fits, -1 selects QHD.
+	double _videoScale = 1.;
 	float64 _lastPositiveVolume = 1.;
 
 	std::unique_ptr<GroupThumbs> _groupThumbs;

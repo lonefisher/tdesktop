@@ -160,7 +160,6 @@ struct RtxVsrToggle {
 	return size;
 }
 
-// The presentation rectangle is deliberately not an input to VSR.
 [[nodiscard]] inline RtxVsrSize RtxViewerTarget(RtxVsrSize source) {
 	source = RtxEvenSize(source);
 	if (source.isEmpty()) {
@@ -451,8 +450,6 @@ enum class RtxHdrBackend { None, Ngx, Driver };
 		: driverEnabled ? RtxHdrBackend::Driver : RtxHdrBackend::None;
 }
 
-// Yield one paint without uncovering the SDR underlay. Never retain an old
-// frame across owners, geometry/control changes, or a suspended presentation.
 enum class RtxHdrInputAction { Release, Hold, Render };
 
 [[nodiscard]] inline RtxHdrInputAction RtxHdrOnInput(
@@ -469,8 +466,6 @@ enum class RtxHdrInputAction { Release, Hold, Render };
 [[nodiscard]] inline RtxVsrSession NoteRtxHdrResult(
 		RtxVsrSession session,
 		RtxVsrBackendResult result) {
-	// Once an HDR frame fails, do not alternate between SDR and HDR on
-	// successive paints. A new stream or explicit toggle retries the backend.
 	if (result == RtxVsrBackendResult::Failed) {
 		session.state = RtxVsrSessionState::Blocked;
 		return session;

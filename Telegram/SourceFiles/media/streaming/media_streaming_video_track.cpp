@@ -1190,8 +1190,6 @@ VideoTrack::Shared::interpolationPeek() {
 	const auto nextSlot = (value + 1) % (2 * kFramesCount);
 	const auto next = getFrame(nextSlot / 2);
 	const auto previous = getFrame(value / 2);
-	// IsRasterized also requires an undisplayed frame. Only the next
-	// frame is in that state. interpolationAnchors checks both images.
 	if (!RtxFgPairReady(*previous, *next, kTimeUnknown, kFinishedPosition)
 		|| !IsRasterized(next)) {
 		return result;

@@ -195,8 +195,6 @@ struct RtxFgClock {
 	return previousPosition + std::int64_t(std::llround(span * timestep));
 }
 
-// The producer publishes an undelivered next frame. The consumer still owns
-// the displayed previous frame until markFrameShown advances the ring.
 template <typename Frame>
 [[nodiscard]] inline bool RtxFgPairReady(
 		const Frame &previous,
@@ -216,8 +214,6 @@ template <typename Frame>
 [[nodiscard]] inline RtxFgPlan PlanRtxFrameGeneration(const RtxFgClock &clock) {
 	auto plan = RtxFgPlan();
 	const auto refresh = RtxFgRefreshMs(clock.refreshMs);
-	// Generation runs synchronously. Start early enough for the intended
-	// refresh, but always leave the event loop at least one millisecond.
 	const auto lead = std::clamp(clock.generationMs, 0, refresh - 1);
 	const auto stop = [&](RtxFgReason reason) {
 		plan.reason = reason;
@@ -246,7 +242,6 @@ template <typename Frame>
 		if (clock.waitingSince > 0
 			&& clock.now >= clock.waitingSince
 			&& (clock.now - clock.waitingSince) < kRtxFgMaxGapMs) {
-			// Only accelerate the first poll, never spin on a stalled decoder.
 			plan.nextWake = clock.now + refresh
 				- ((clock.now == clock.waitingSince) ? lead : 0);
 		}
@@ -275,8 +270,6 @@ template <typename Frame>
 	const auto sample = clock.now + lead;
 	const auto inside = (clock.now > clock.previousDisplay)
 		&& (sample < clock.nextDisplay);
-	// A source paint can land exactly on the anchor. Arm the first
-	// intermediate paint even though this paint must show the source.
 	const auto wake = std::max(clock.now, clock.previousDisplay) + refresh;
 	if (wake < clock.nextDisplay) {
 		plan.nextWake = wake - lead;

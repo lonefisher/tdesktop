@@ -24,7 +24,6 @@ void SetRtxVideoFrameGenerationEnabled(bool enabled);
 [[nodiscard]] bool RtxFrameGenerationBlocked();
 void RtxVideoFrameGenerationNoteToggled(bool enabled);
 void RtxFrameGenerationNoteClip(std::uintptr_t clip);
-void RtxFrameGenerationNoteDraw(std::int64_t imageKey);
 void RtxFrameGenerationNoteSkip(
 	RtxFgReason reason,
 	int width,

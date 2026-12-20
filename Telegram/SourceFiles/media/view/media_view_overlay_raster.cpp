@@ -9,7 +9,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "media/stories/media_stories_view.h"
 #include "media/view/media_view_pip.h"
-#include "media/streaming/media_streaming_rtx_fg.h"
 #include "media/view/media_view_video_stream.h"
 #include "platform/platform_overlay_widget.h"
 #include "ui/painter.h"
@@ -134,7 +133,6 @@ void OverlayWidget::RendererSW::paintTransformedVideoFrame(
 		? StoryCropRect(QSizeF(image.size()), geometry.rect.size())
 		: QRectF();
 	paintTransformedImage(image, rect, rotation, sourceRect);
-	Streaming::RtxFrameGenerationNoteDraw(image.cacheKey());
 	paintControlsFade(rect, geometry);
 }
 
