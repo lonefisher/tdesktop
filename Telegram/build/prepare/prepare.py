@@ -2015,8 +2015,9 @@ win:
     echo pub use ::tlottie;> src\\lib.rs
     echo pub use ::wallet_engine;>> src\\lib.rs
     cargo add --path ..\\tlottie --features c-api
+    copy /Y ..\\wallet-engine\\Cargo.lock Cargo.lock
     cargo add --path ..\\wallet-engine
-    cargo rustc --lib --release ^
+    cargo rustc --locked --lib --release ^
         --crate-type staticlib --crate-type cdylib ^
         %RUST_BUILD_STD% ^
         --target %RUST_TARGET% ^
@@ -2043,9 +2044,10 @@ mac:
     cd tdesktop_rust
     printf 'pub use ::tlottie;\\npub use ::wallet_engine;\\n' > src/lib.rs
     cargo add --path ../tlottie --features c-api
+    cp ../wallet-engine/Cargo.lock Cargo.lock
     cargo add --path ../wallet-engine
     buildOneArch() {
-        cargo rustc --lib --release \\
+        cargo rustc --locked --lib --release \\
             --crate-type staticlib --crate-type cdylib \\
             --target $1 \\
             --config "profile.release.opt-level='z'" \\
