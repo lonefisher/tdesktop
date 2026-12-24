@@ -77,6 +77,20 @@ struct RtxVsrSession {
 
 };
 
+enum class RtxSupport { Unknown, Yes, No };
+
+template <typename Probe, typename Drop>
+inline void ProbeRtxDeviceOnce(
+		RtxSupport &vsr,
+		RtxSupport &hdr,
+		Probe probe,
+		Drop drop) {
+	if (vsr == RtxSupport::Unknown && !probe()) {
+		drop();
+		vsr = hdr = RtxSupport::No;
+	}
+}
+
 [[nodiscard]] inline bool RtxAdapterQualifies(
 		unsigned vendorId,
 		bool softwareAdapter,

@@ -347,17 +347,21 @@ public:
 	}
 
 	[[nodiscard]] bool supported() {
-		return featureSupported(_vsrSupported);
+		if (_vsrSupported == Support::Unknown && onOwnerThread()) {
+			probeFeatures();
+		}
+		return _vsrSupported == Support::Yes;
 	}
 
 	[[nodiscard]] bool hdrSupported() {
 		if (_hdrSupported != Support::Unknown) {
 			return _hdrSupported == Support::Yes;
 		}
-		if (!onOwnerThread() || !ensureDevice()) {
+		if (!onOwnerThread()) {
 			return false;
 		}
-		if (_vsrSupported == Support::Unknown && !probe()) {
+		probeFeatures();
+		if (_hdrSupported == Support::No) {
 			return false;
 		}
 		if (_hdrCache.empty()) {
@@ -654,11 +658,7 @@ public:
 	}
 
 private:
-	enum class Support {
-		Unknown,
-		Yes,
-		No,
-	};
+	using Support = RtxSupport;
 	enum class InputKind {
 		None,
 		Nv12,
@@ -779,15 +779,12 @@ private:
 		_hdrSupported = Support::Unknown;
 	}
 
-	[[nodiscard]] bool featureSupported(Support &slot) {
-		if (slot == Support::Unknown) {
-			if (!probe()) {
-				dropDevice();
-				_vsrSupported = Support::No;
-				_hdrSupported = Support::No;
-			}
-		}
-		return slot == Support::Yes;
+	void probeFeatures() {
+		ProbeRtxDeviceOnce(_vsrSupported, _hdrSupported, [&] {
+			return probe();
+		}, [&] {
+			dropDevice();
+		});
 	}
 
 	template <typename T>
@@ -917,7 +914,7 @@ private:
 	}
 
 	[[nodiscard]] bool probe() {
-		if (!onOwnerThread() || !ensureDevice()) {
+		if (!ensureDevice()) {
 			return false;
 		}
 		D3D11_VIDEO_PROCESSOR_CONTENT_DESC content = {};

@@ -52,6 +52,39 @@ void TestIndependentViewerScale() {
 		"4K source exceeds available upscale range");
 }
 
+void TestDeviceProbeCache() {
+	auto vsr = RtxSupport::Unknown;
+	auto hdr = RtxSupport::Unknown;
+	auto probes = 0;
+	auto drops = 0;
+	const auto paint = [&](bool deviceAvailable) {
+		ProbeRtxDeviceOnce(vsr, hdr, [&] {
+			++probes;
+			if (!deviceAvailable) {
+				return false;
+			}
+			vsr = RtxSupport::No;
+			return true;
+		}, [&] {
+			++drops;
+			vsr = hdr = RtxSupport::Unknown;
+		});
+	};
+	for (auto i = 0; i != 100; ++i) {
+		paint(false);
+	}
+	Check(probes == 1 && drops == 1, "failed HDR-first probe runs once");
+	Check(vsr == RtxSupport::No && hdr == RtxSupport::No,
+		"device failure survives resource cleanup");
+
+	vsr = hdr = RtxSupport::Unknown;
+	paint(true);
+	paint(true);
+	Check(probes == 2 && drops == 1, "reset allows a fresh device probe");
+	Check(vsr == RtxSupport::No && hdr == RtxSupport::Unknown,
+		"VSR rejection leaves NGX initialization possible");
+}
+
 void TestSharedToggle() {
 	const auto missing = RtxBoolPrefEnabled(false, false);
 	const auto storedOn = RtxBoolPrefEnabled(true, true);
@@ -498,6 +531,7 @@ void TestHdrPlan() {
 
 int main() {
 	TestIndependentViewerScale();
+	TestDeviceProbeCache();
 	TestSharedToggle();
 	TestPrefAndAdapter();
 	TestPlan();
