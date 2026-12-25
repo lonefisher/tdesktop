@@ -304,6 +304,21 @@ struct NvidiaStreamExtension {
 
 static_assert(sizeof(NvidiaStreamExtension) == sizeof(UINT) * 3);
 
+[[nodiscard]] DXGI_COLOR_SPACE_TYPE YuvColorSpace(VideoColor color) {
+	if (color.matrix == VideoMatrix::Bt2020) {
+		return color.fullRange
+			? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P2020
+			: DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P2020;
+	} else if (color.matrix == VideoMatrix::Bt709) {
+		return color.fullRange
+			? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709
+			: DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
+	}
+	return color.fullRange
+		? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P601
+		: DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601;
+}
+
 // NVIDIA TrueHDR (RTX Video HDR), version 4 method 3.
 // https://chromium.googlesource.com/chromium/src/+/b2fae4c98404bec282f24cd7d8a63aced9070fda/ui/gl/swap_chain_presenter.cc
 const GUID kNvidiaTrueHdrInterface = {
@@ -1165,16 +1180,12 @@ private:
 		_outWidth = output.width;
 		_outHeight = output.height;
 		if (_videoContext1) {
-			const auto yuvSpace = (_inHeight >= 720)
-				? DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
-				: DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601;
-			const auto inputSpace = (_kind == InputKind::Nv12)
-				? yuvSpace
-				: DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
-			_videoContext1->VideoProcessorSetStreamColorSpace1(
-				_processor.Get(),
-				0,
-				inputSpace);
+			if (_kind == InputKind::Bgra) {
+				_videoContext1->VideoProcessorSetStreamColorSpace1(
+					_processor.Get(),
+					0,
+					DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+			}
 			_videoContext1->VideoProcessorSetOutputColorSpace1(
 				_processor.Get(),
 				(hdr && !ngx)
@@ -1222,6 +1233,12 @@ private:
 		const auto stride = int(mapped.RowPitch);
 		auto *dest = static_cast<unsigned char *>(mapped.pData);
 		const auto yuv = source.yuv;
+		if (_videoContext1 && yuv) {
+			_videoContext1->VideoProcessorSetStreamColorSpace1(
+				_processor.Get(),
+				0,
+				YuvColorSpace(yuv->color));
+		}
 		auto wrote = false;
 		if (!yuv || !yuv->y.data || !yuv->u.data) {
 			wrote = false;

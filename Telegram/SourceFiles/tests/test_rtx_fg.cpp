@@ -206,7 +206,7 @@ void TestPublishedPair() {
 		Check(sample.pictureTime == clock.previousPosition + 7,
 			"sample for intended refresh");
 		clock.now = clock.nextDisplay - 5;
-		Check(PlanRtxFrameGeneration(clock).decision == RtxFgDecision::ShowSource,
+		Check(PlanRtxFrameGeneration(clock).decision == RtxFgDecision::HoldLast,
 			"avoid predicted late sample");
 		clock.pair = false;
 		clock.waitingSince = clock.now;
@@ -216,6 +216,50 @@ void TestPublishedPair() {
 		Check(PlanRtxFrameGeneration(clock).nextWake == clock.now + 7,
 			"stalled pair does not spin");
 	}
+}
+
+void TestHold() {
+	struct Image {
+		int value = 0;
+		bool isNull() const { return !value; }
+	};
+	auto hold = RtxFgHold<Image>();
+	auto clock = PlayingClock();
+	for (auto offset : { 0, 8, 16, 24, 32, 40 }) {
+		clock.now = clock.previousDisplay + offset;
+		const auto plan = PlanRtxFrameGeneration(clock);
+		const auto sample = (plan.decision == RtxFgDecision::Interpolate)
+			? offset
+			: 0;
+		const auto image = hold.select(plan.decision, 1, 2, { sample });
+		Check(image.value == std::min(offset, 32), "42 ms pair stays forward");
+	}
+	const auto late = RtxFgDecision::HoldLast;
+	const auto make = RtxFgDecision::Interpolate;
+	Check(hold.select(late, 1, 2, {}).value == 32, "late repaint holds");
+	Check(hold.select(late, 1, 3, {}).isNull(), "new next anchor");
+	Check(hold.select(late, 1, 2, {}).isNull(), "old pair discarded");
+	Check(hold.select(make, 1, 2, {}).isNull(), "failed first sample");
+	Check(hold.select(late, 1, 2, {}).isNull(), "no success shows source");
+	Check(hold.select(make, 1, 2, { 15 }).value == 15, "success");
+	Check(hold.select(make, 1, 2, {}).isNull(), "failed later sample");
+	Check(hold.select(late, 1, 2, {}).value == 15, "keep last success");
+	Check(hold.select(late, 3, 2, {}).isNull(), "new previous anchor");
+	clock.now = clock.previousDisplay + 36;
+	clock.generationMs = 7;
+	Check(PlanRtxFrameGeneration(clock).decision == late, "lead crosses end");
+	clock.now = clock.nextDisplay;
+	Check(PlanRtxFrameGeneration(clock).decision == RtxFgDecision::ShowSource,
+		"new source due");
+	clock.now -= 2;
+	clock.playing = false;
+	Check(!hold.select(make, 1, 2, { 24 }).isNull(), "before pause");
+	Check(hold.select(PlanRtxFrameGeneration(clock).decision, 1, 2, {}).isNull(),
+		"pause shows source");
+	Check(hold.select(late, 1, 2, {}).isNull(), "pause drops held frame");
+	Check(!hold.select(make, 1, 2, { 17 }).isNull(), "before reset");
+	hold = {};
+	Check(hold.select(late, 1, 2, {}).isNull(), "seek or clip reset");
 }
 
 void TestTimingAndSync() {
@@ -271,7 +315,7 @@ void TestTimingAndSync() {
 	auto late = PlayingClock();
 	late.now = 10040;
 	const auto latePlan = PlanRtxFrameGeneration(late);
-	Check(latePlan.reason == RtxFgReason::Endpoint, "near the end shows source");
+	Check(latePlan.reason == RtxFgReason::Endpoint, "near the end is an endpoint");
 	Check(latePlan.nextWake == 0, "no wake once the source frame is due");
 
 	auto outside = PlayingClock();
@@ -324,6 +368,7 @@ int main() {
 	TestPrefAndSession();
 	TestGates();
 	TestPublishedPair();
+	TestHold();
 	TestTimingAndSync();
 	if (Failed) {
 		std::fprintf(stderr, "%d checks failed\n", Failed);

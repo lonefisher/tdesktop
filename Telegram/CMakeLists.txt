@@ -1747,6 +1747,7 @@ PRIVATE
     media/streaming/media_streaming_rtx_nr_plan.h
     media/streaming/media_streaming_utility.cpp
     media/streaming/media_streaming_utility.h
+    media/streaming/media_streaming_video_color.h
     media/streaming/media_streaming_video_track.cpp
     media/streaming/media_streaming_video_track.h
     media/streaming/media_streaming_native_frame_mac.h

@@ -30,6 +30,7 @@ inline constexpr auto kRtxFgFailureBudget = 3;
 enum class RtxFgDecision {
 	ShowSource,
 	Interpolate,
+	HoldLast,
 };
 
 enum class RtxFgReason {
@@ -70,6 +71,33 @@ struct RtxFgPlan {
 	float timestep = 0.f;
 	std::int64_t pictureTime = 0;
 	std::int64_t nextWake = 0;
+};
+
+template <typename Image>
+struct RtxFgHold {
+	std::int64_t previous = 0;
+	std::int64_t next = 0;
+	Image image;
+
+	[[nodiscard]] Image select(
+			RtxFgDecision decision,
+			std::int64_t previousKey,
+			std::int64_t nextKey,
+			const Image &generated) {
+		if (decision == RtxFgDecision::ShowSource
+			|| previous != previousKey
+			|| next != nextKey) {
+			*this = {};
+		}
+		if (decision == RtxFgDecision::HoldLast) {
+			return image;
+		}
+		if (decision == RtxFgDecision::Interpolate && !generated.isNull()) {
+			*this = { previousKey, nextKey, generated };
+			return image;
+		}
+		return {};
+	}
 };
 
 struct RtxFgClock {
@@ -268,21 +296,26 @@ template <typename Frame>
 		return stop(RtxFgReason::GapShort);
 	}
 	const auto sample = clock.now + lead;
-	const auto inside = (clock.now > clock.previousDisplay)
-		&& (sample < clock.nextDisplay);
+	const auto late = (clock.now > clock.previousDisplay)
+		&& (clock.now < clock.nextDisplay)
+		&& (sample - clock.previousDisplay) * 1000
+			> gap * (1000 - kRtxFgEndpointMilli);
+	if (late) {
+		plan.decision = RtxFgDecision::HoldLast;
+		plan.reason = RtxFgReason::Endpoint;
+		return plan;
+	}
 	const auto wake = std::max(clock.now, clock.previousDisplay) + refresh;
 	if (wake < clock.nextDisplay) {
 		plan.nextWake = wake - lead;
 	}
-	if (!inside) {
+	if (clock.now <= clock.previousDisplay || clock.now >= clock.nextDisplay) {
 		plan.reason = RtxFgReason::Endpoint;
 		return plan;
 	}
 	const auto timestep = float(
 		double(sample - clock.previousDisplay) / double(gap));
-	const auto endpoint = (timestep * 1000.f) < float(kRtxFgEndpointMilli)
-		|| (timestep * 1000.f) > float(1000 - kRtxFgEndpointMilli);
-	if (endpoint) {
+	if (timestep * 1000.f < float(kRtxFgEndpointMilli)) {
 		plan.reason = RtxFgReason::Endpoint;
 		return plan;
 	}

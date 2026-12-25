@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "media/streaming/media_streaming_rtx_vsr_plan.h"
+#include "media/streaming/media_streaming_video_color.h"
 
 #include <cstdio>
 #include <cstring>
@@ -24,6 +25,23 @@ void Check(bool ok, const char *name) {
 }
 
 using namespace Media::Streaming;
+
+void TestVideoColor() {
+	const auto unknown = VideoMatrix::Unspecified;
+	Check(ResolveVideoColor(unknown, false, 719).matrix == VideoMatrix::Bt601,
+		"unmarked SD uses BT.601");
+	Check(ResolveVideoColor(unknown, false, 720).matrix == VideoMatrix::Bt709,
+		"unmarked HD uses BT.709");
+	const auto sd = ResolveVideoColor(VideoMatrix::Bt709, true, 480);
+	Check(sd.matrix == VideoMatrix::Bt709 && sd.fullRange,
+		"explicit full-range BT.709 overrides SD default");
+	const auto hd = ResolveVideoColor(VideoMatrix::Bt601, false, 1080);
+	Check(hd.matrix == VideoMatrix::Bt601 && !hd.fullRange,
+		"explicit limited BT.601 overrides HD default");
+	const auto wide = ResolveVideoColor(VideoMatrix::Bt2020, true, 2160);
+	Check(wide.matrix == VideoMatrix::Bt2020 && wide.fullRange,
+		"explicit BT.2020 keeps full range");
+}
 
 void TestIndependentViewerScale() {
 	const auto source = RtxVsrSize{ 1920, 1080 };
@@ -530,6 +548,7 @@ void TestHdrPlan() {
 } // namespace
 
 int main() {
+	TestVideoColor();
 	TestIndependentViewerScale();
 	TestDeviceProbeCache();
 	TestSharedToggle();

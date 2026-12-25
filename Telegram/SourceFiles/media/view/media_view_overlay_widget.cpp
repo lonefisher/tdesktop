@@ -496,6 +496,7 @@ struct OverlayWidget::Streamed {
 		Fn<void()> waitingCallback);
 
 	Streaming::Instance instance;
+	Streaming::RtxFgHold<QImage> fgHold;
 	std::unique_ptr<PlaybackControls> controls;
 	std::unique_ptr<PlaybackSponsored> sponsored;
 	std::unique_ptr<base::PowerSaveBlocker> powerSaveBlocker;
@@ -1032,6 +1033,9 @@ OverlayWidget::OverlayWidget()
 	) | rpl::skip(1) | rpl::on_next(repaintVideo, lifetime());
 	Streaming::RtxVideoFrameGenerationEnabledValue(
 	) | rpl::skip(1) | rpl::on_next([=](bool) {
+		if (_streamed) {
+			_streamed->fgHold = {};
+		}
 		scheduleFrameGeneration();
 		repaintVideo(false);
 	}, lifetime());
@@ -1623,25 +1627,32 @@ Streaming::FrameWithInfo OverlayWidget::videoFrameWithInfo(
 	const auto generated = _fgSourcePending
 		? Streaming::RtxFgPlan()
 		: frameGenerationPlan(anchors);
+	auto image = QImage();
 	if (generated.decision == Streaming::RtxFgDecision::Interpolate) {
 		const auto started = crl::now();
-		auto image = Streaming::RtxGeneratedFrame(
+		image = Streaming::RtxGeneratedFrame(
 			anchors.previous,
 			anchors.next,
 			generated.timestep);
-		if (!image.isNull()) {
-			if (const auto elapsed = crl::now() - started; elapsed > 0) {
-				_lastGenerationMs = elapsed;
-			}
-			info.image = std::move(image);
-			info.yuv = nullptr;
-			info.nativeFrame = nullptr;
-			info.format = Streaming::FrameFormat::ARGB32;
-			info.alpha = false;
-			info.avPixelFormat = -1;
-			if (info.index < 0) {
-				info.index = anchors.previousIndex;
-			}
+		const auto elapsed = crl::now() - started;
+		if (!image.isNull() && elapsed > 0) {
+			_lastGenerationMs = elapsed;
+		}
+	}
+	image = _streamed->fgHold.select(
+		generated.decision,
+		anchors.previous.cacheKey(),
+		anchors.next.cacheKey(),
+		image);
+	if (!image.isNull()) {
+		info.image = std::move(image);
+		info.yuv = nullptr;
+		info.nativeFrame = nullptr;
+		info.format = Streaming::FrameFormat::ARGB32;
+		info.alpha = false;
+		info.avPixelFormat = -1;
+		if (info.index < 0) {
+			info.index = anchors.previousIndex;
 		}
 	}
 	const auto geometry = contentGeometry();
@@ -1719,17 +1730,25 @@ Streaming::FrameWithInfo OverlayWidget::videoFrameWithInfo(
 	if (Streaming::EnhancementYieldsToInput(ViewerInputPending())
 		&& Streaming::RtxHdrYieldToInput(info, request)) {
 		noteEnhanceSkipInput();
-		return info;
+	} else {
+		const auto started = crl::now();
+		info = Streaming::WithRtxEnhanced(std::move(info), request);
+		if (!Streaming::RtxHdrOverlayIncludesNr()) {
+			info = Streaming::WithRtxDlssNr(
+				std::move(info),
+				_fullscreen,
+				std::max(width(), height()));
+		}
+		_lastEnhanceMs = crl::now() - started;
 	}
-	const auto started = crl::now();
-	info = Streaming::WithRtxEnhanced(std::move(info), request);
-	if (!Streaming::RtxHdrOverlayIncludesNr()) {
-		info = Streaming::WithRtxDlssNr(
+	if ((info.format == Streaming::FrameFormat::YUV420
+			|| info.format == Streaming::FrameFormat::NV12)
+		&& !info.sourceHdr
+		&& Streaming::RtxVideoFrameGenerationEnabled()) {
+		return Streaming::ApplyRtxImage(
 			std::move(info),
-			_fullscreen,
-			std::max(width(), height()));
+			currentVideoFrameImage());
 	}
-	_lastEnhanceMs = crl::now() - started;
 	return info;
 }
 
@@ -5764,6 +5783,7 @@ void OverlayWidget::handleStreamingUpdate(Streaming::Update &&update) {
 	}, [&](PreloadedVideo) {
 		updatePlaybackState();
 	}, [&](UpdateVideo update) {
+		_streamed->fgHold = {};
 		updateContentRect();
 		Core::App().updateNonIdle();
 		updatePlaybackState();
@@ -6016,6 +6036,7 @@ void OverlayWidget::playbackPauseResume() {
 		playbackPauseMusic();
 		scheduleFrameGeneration();
 	} else {
+		_streamed->fgHold = {};
 		_streamed->instance.pause();
 		updatePlaybackState();
 		scheduleFrameGeneration();
@@ -6072,6 +6093,7 @@ void OverlayWidget::restartAtSeekPosition(crl::time position) {
 
 	// videoStart already reports the position of a new document
 	const auto reportSeek = _smtcSink && (_smtcDocument == _document);
+	_streamed->fgHold = {};
 	Streaming::RtxDlssNrNoteDiscontinuity();
 	if (videoShown()) {
 		_streamed->instance.saveFrameToCover();
@@ -6506,6 +6528,7 @@ void OverlayWidget::storiesTogglePaused(bool paused) {
 			playbackPauseMusic();
 		}
 	} else if (paused) {
+		_streamed->fgHold = {};
 		_streamed->instance.pause();
 		updatePlaybackState();
 	}
@@ -6581,6 +6604,7 @@ void OverlayWidget::playbackPauseOnCall() {
 		return;
 	}
 	_streamed->resumeOnCallEnd = true;
+	_streamed->fgHold = {};
 	_streamed->instance.pause();
 	updatePlaybackState();
 }

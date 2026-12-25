@@ -88,7 +88,7 @@ using ::Media::ValidFrameSize;
 			: AV_PIX_FMT_NV12),
 		data.size,
 		AV_PIX_FMT_BGRA);
-	if (!swscale) {
+	if (!swscale || !ConfigureVideoColor(swscale.get(), data.color)) {
 		return QImage();
 	}
 
