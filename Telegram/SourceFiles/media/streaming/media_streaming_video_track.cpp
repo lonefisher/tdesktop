@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/concurrent_timer.h"
 #include "base/debug_log.h"
 #include "core/crash_reports.h"
+#include "media/streaming/media_streaming_rtx_fg_plan.h"
 #include "media/streaming/media_streaming_rtx_vsr.h"
 #include "ffmpeg/ffmpeg_utility.h"
 #include "media/audio/media_audio.h"
@@ -87,7 +88,7 @@ using ::Media::ValidFrameSize;
 			: AV_PIX_FMT_NV12),
 		data.size,
 		AV_PIX_FMT_BGRA);
-	if (!swscale) {
+	if (!swscale || !ConfigureVideoColor(swscale.get(), data.color)) {
 		return QImage();
 	}
 
@@ -1188,18 +1189,9 @@ VideoTrack::Shared::interpolationPeek() {
 	}
 	const auto nextSlot = (value + 1) % (2 * kFramesCount);
 	const auto next = getFrame(nextSlot / 2);
-	if (next->displayed != kTimeUnknown
-		|| next->display == kTimeUnknown
-		|| next->position == kTimeUnknown
-		|| next->position == kFinishedPosition
-		|| !IsRasterized(next)) {
-		return result;
-	}
 	const auto previous = getFrame(value / 2);
-	if (previous->displayed == kTimeUnknown
-		|| previous->position == kTimeUnknown
-		|| previous->position == kFinishedPosition
-		|| !IsRasterized(previous)) {
+	if (!RtxFgPairReady(*previous, *next, kTimeUnknown, kFinishedPosition)
+		|| !IsRasterized(next)) {
 		return result;
 	}
 	result.valid = true;

@@ -80,6 +80,7 @@ namespace Media::Streaming {
 struct Information;
 struct Update;
 struct FrameWithInfo;
+struct InterpolationAnchors;
 enum class Error;
 } // namespace Media::Streaming
 
@@ -257,6 +258,7 @@ private:
 	float64 playbackControlsCurrentSpeed(bool lastNonDefault) override;
 	std::vector<VideoQuality> playbackControlsQualities() override;
 	VideoQuality playbackControlsCurrentQuality() override;
+	void playbackControlsDisplay(VideoDisplayAction action) override;
 	void playbackControlsQualityChanged(VideoQuality quality) override;
 	void playbackControlsToFullScreen() override;
 	void playbackControlsFromFullScreen() override;
@@ -466,7 +468,8 @@ private:
 
 	void updatePlaybackState();
 	void scheduleFrameGeneration();
-	[[nodiscard]] Streaming::RtxFgPlan frameGenerationPlan() const;
+	[[nodiscard]] Streaming::RtxFgPlan frameGenerationPlan(
+		Streaming::InterpolationAnchors &anchors) const;
 	void refreshSystemMediaControls();
 	void finishSystemMediaControls();
 	[[nodiscard]] QImage systemMediaControlsThumbnail() const;
@@ -716,6 +719,7 @@ private:
 	bool _streamingStartPaused = false;
 	bool _fullScreenVideo = false;
 	int _fullScreenZoomCache = 0;
+	double _videoScale = 1.;
 	float64 _lastPositiveVolume = 1.;
 
 	std::unique_ptr<GroupThumbs> _groupThumbs;
@@ -899,6 +903,8 @@ private:
 	base::Timer _frameStepThrottle;
 	base::Timer _frameGenerationTimer;
 	crl::time _fgWaitSince = 0;
+	bool _fgSourcePending = false;
+	mutable crl::time _lastGenerationMs = 0;
 	mutable crl::time _lastEnhanceMs = 0;
 	mutable crl::time _enhanceInputSkipLogMs = 0;
 	int _frameStepPending = 0;

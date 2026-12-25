@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "media/streaming/media_streaming_rtx_vsr_plan.h"
+#include "media/streaming/media_streaming_video_color.h"
 
 #include <cstdio>
 #include <cstring>
@@ -24,6 +25,83 @@ void Check(bool ok, const char *name) {
 }
 
 using namespace Media::Streaming;
+
+void TestVideoColor() {
+	const auto unknown = VideoMatrix::Unspecified;
+	Check(ResolveVideoColor(unknown, false, 719).matrix == VideoMatrix::Bt601,
+		"unmarked SD uses BT.601");
+	Check(ResolveVideoColor(unknown, false, 720).matrix == VideoMatrix::Bt709,
+		"unmarked HD uses BT.709");
+	const auto sd = ResolveVideoColor(VideoMatrix::Bt709, true, 480);
+	Check(sd.matrix == VideoMatrix::Bt709 && sd.fullRange,
+		"explicit full-range BT.709 overrides SD default");
+	const auto hd = ResolveVideoColor(VideoMatrix::Bt601, false, 1080);
+	Check(hd.matrix == VideoMatrix::Bt601 && !hd.fullRange,
+		"explicit limited BT.601 overrides HD default");
+	const auto wide = ResolveVideoColor(VideoMatrix::Bt2020, true, 2160);
+	Check(wide.matrix == VideoMatrix::Bt2020 && wide.fullRange,
+		"explicit BT.2020 keeps full range");
+}
+
+void TestIndependentViewerScale() {
+	const auto source = RtxVsrSize{ 1920, 1080 };
+	const auto target = RtxViewerTarget(source);
+	const auto outputs = RtxVsrOutputs(source, target);
+	Check(outputs.count && outputs.sizes[0] == RtxVsrSize{ 3840, 2160 },
+		"1080p viewer always requests 4K");
+	const auto viewport = RtxVsrSize{ 3840, 2160 };
+	Check(ViewerDisplaySize(source, viewport, 1., -1.)
+		== RtxVsrSize{ 2560, 1440 }, "4K intermediate to QHD");
+	Check(ViewerDisplaySize(source, viewport, 1., 2. / 3.)
+		== RtxVsrSize{ 1280, 720 }, "4K intermediate to 720p");
+	Check(ViewerDisplaySize(source, { 1920, 1080 }, 2., -1.)
+		== RtxVsrSize{ 1280, 720 }, "QHD at 200 percent");
+	Check(ViewerDisplaySize(source, viewport, 1.5, 1.)
+		== RtxVsrSize{ 1280, 720 }, "original at 150 percent");
+	Check(ViewerDisplaySize(source, { 1100, 450 }, 1., -1.)
+		== RtxVsrSize{ 800, 450 }, "fit small viewport");
+	Check(ViewerDisplaySize(source, viewport, 1., 0.)
+		== viewport, "fullscreen fit");
+	Check(ViewerDisplaySize({ 1080, 1920 }, viewport, 1., -1.)
+		== RtxVsrSize{ 810, 1440 }, "portrait QHD");
+	Check(RtxViewerTarget({ 1280, 720 }) == RtxVsrSize{ 2560, 1440 },
+		"720p intermediate stays 2x even in fullscreen");
+	Check(!RtxVsrOutputs(viewport, RtxViewerTarget(viewport)).count,
+		"4K source exceeds available upscale range");
+}
+
+void TestDeviceProbeCache() {
+	auto vsr = RtxSupport::Unknown;
+	auto hdr = RtxSupport::Unknown;
+	auto probes = 0;
+	auto drops = 0;
+	const auto paint = [&](bool deviceAvailable) {
+		ProbeRtxDeviceOnce(vsr, hdr, [&] {
+			++probes;
+			if (!deviceAvailable) {
+				return false;
+			}
+			vsr = RtxSupport::No;
+			return true;
+		}, [&] {
+			++drops;
+			vsr = hdr = RtxSupport::Unknown;
+		});
+	};
+	for (auto i = 0; i != 100; ++i) {
+		paint(false);
+	}
+	Check(probes == 1 && drops == 1, "failed HDR-first probe runs once");
+	Check(vsr == RtxSupport::No && hdr == RtxSupport::No,
+		"device failure survives resource cleanup");
+
+	vsr = hdr = RtxSupport::Unknown;
+	paint(true);
+	paint(true);
+	Check(probes == 2 && drops == 1, "reset allows a fresh device probe");
+	Check(vsr == RtxSupport::No && hdr == RtxSupport::Unknown,
+		"VSR rejection leaves NGX initialization possible");
+}
 
 void TestSharedToggle() {
 	const auto missing = RtxBoolPrefEnabled(false, false);
@@ -302,11 +380,43 @@ void TestPackAndBlank() {
 	Check(!RtxOutputRejectedAsBlank(200, 1), "visible output kept");
 }
 
+void TestHdrContinuity() {
+	for (const auto driver : { false, true }) {
+		Check(ChooseRtxHdrBackend(true, driver) == RtxHdrBackend::Ngx,
+			"NGX availability does not follow the driver video preference");
+	}
+	Check(ChooseRtxHdrBackend(false, true) == RtxHdrBackend::Driver,
+		"driver path is still usable without NGX");
+	Check(ChooseRtxHdrBackend(false, false) == RtxHdrBackend::None,
+		"no false HDR capability");
+	auto held = false;
+	auto renders = 0;
+	for (auto i = 0; i != 100; ++i) {
+		const auto action = RtxHdrOnInput(true, true, held);
+		Check(action != RtxHdrInputAction::Release, "input never reveals SDR");
+		held = action == RtxHdrInputAction::Hold;
+		renders += (action == RtxHdrInputAction::Render);
+	}
+	Check(renders == 50, "continuous input cannot freeze video");
+	Check(RtxHdrOnInput(true, false, false) == RtxHdrInputAction::Render,
+		"redraw changed geometry or control cutouts");
+	Check(RtxHdrOnInput(false, true, true) == RtxHdrInputAction::Release,
+		"release on menu, stream change or SDR display");
+	auto session = ResetRtxVsrSession();
+	session = NoteRtxHdrResult(session, RtxVsrBackendResult::Ok);
+	session = NoteRtxHdrResult(session, RtxVsrBackendResult::Failed);
+	for (auto i = 0; i != 100; ++i) {
+		session = NoteRtxHdrResult(session, RtxVsrBackendResult::Ok);
+		Check(RtxVsrBlocked(session), "no per-frame retries after HDR failure");
+	}
+	Check(!RtxVsrBlocked(ResetRtxVsrSession()), "fresh stream may retry");
+}
+
 void TestHdrPlan() {
 	Check(
 		std::string(kRtxVideoHdrPref) == "fishgram/rtx_video_hdr",
 		"hdr pref key");
-	Check(kRtxVideoHdrDefault, "hdr default follows the driver");
+	Check(kRtxVideoHdrDefault, "hdr preference defaults on");
 	Check(
 		RtxBoolPrefEnabled(false, false, kRtxVideoHdrDefault),
 		"missing hdr pref stays on");
@@ -438,6 +548,9 @@ void TestHdrPlan() {
 } // namespace
 
 int main() {
+	TestVideoColor();
+	TestIndependentViewerScale();
+	TestDeviceProbeCache();
 	TestSharedToggle();
 	TestPrefAndAdapter();
 	TestPlan();
@@ -446,6 +559,7 @@ int main() {
 	TestSession();
 	TestPackAndBlank();
 	TestHdrPlan();
+	TestHdrContinuity();
 	if (Failed) {
 		std::fprintf(stderr, "%d checks failed\n", Failed);
 		return 1;

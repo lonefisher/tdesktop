@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ffmpeg/ffmpeg_utility.h"
 #include "logs.h"
 #include "media/streaming/media_streaming_rtx_vsr_plan.h"
+#include "media/streaming/media_streaming_utility.h"
 
 #include <rpl/event_stream.h>
 
@@ -693,7 +694,9 @@ QImage ImageFromFrame(const FrameWithInfo &frame) {
 		nv12 ? AV_PIX_FMT_NV12 : AV_PIX_FMT_YUV420P,
 		frame.yuv->size,
 		AV_PIX_FMT_BGRA);
-	if (result.isNull() || !scale) {
+	if (result.isNull()
+		|| !scale
+		|| !ConfigureVideoColor(scale.get(), frame.yuv->color)) {
 		return {};
 	}
 	const uint8_t *srcData[4] = {
@@ -801,9 +804,17 @@ public:
 			logSkip(early);
 			return {};
 		}
-		if (_cache.valid
-			&& _cache.index == frame.index
-			&& _cache.epoch == _clock.epoch) {
+		const auto yuv = frame.image.isNull() ? frame.yuv : nullptr;
+		const auto inputSize = yuv ? yuv->size : frame.image.size();
+		auto key = RtxNrCacheKey{
+			.epoch = _clock.epoch,
+			.index = frame.index,
+			.imageKey = frame.image.cacheKey(),
+			.luma = yuv ? yuv->y.data : nullptr,
+			.width = inputSize.width(),
+			.height = inputSize.height(),
+		};
+		if (_cache.key == key) {
 			return _cache.image;
 		}
 		const auto source = ImageFromFrame(frame);
@@ -829,15 +840,12 @@ public:
 			return {};
 		}
 		auto image = evaluate(source);
-		if (image.isNull()) {
-			remember(frame, size, {});
-			return {};
-		}
-		if (!_loggedActive) {
+		key.epoch = _clock.epoch;
+		_cache = { key, image };
+		if (!image.isNull() && !_loggedActive) {
 			_loggedActive = true;
 			LOG(("DLSS NR Info: NVIDIA DLSS NR is active."));
 		}
-		remember(frame, size, image);
 		return image;
 	}
 
@@ -847,11 +855,7 @@ private:
 	}
 
 	struct Cache {
-		bool valid = false;
-		int index = -1;
-		std::uint64_t epoch = 0;
-		int width = 0;
-		int height = 0;
+		RtxNrCacheKey key;
 		QImage image;
 	};
 
@@ -933,15 +937,6 @@ private:
 		default:
 			break;
 		}
-	}
-
-	void remember(const FrameWithInfo &frame, QSize size, QImage image) {
-		_cache.valid = true;
-		_cache.index = frame.index;
-		_cache.epoch = _clock.epoch;
-		_cache.width = size.width();
-		_cache.height = size.height();
-		_cache.image = std::move(image);
 	}
 
 	void failCreate(uint32_t code) {

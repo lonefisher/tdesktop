@@ -350,6 +350,7 @@ public:
 		logs.clip = clip;
 		logs.skips = 0;
 		logs.active = false;
+		_cache = Cache();
 	}
 
 	void noteSkip(RtxFgReason reason, int width, int height) {
@@ -391,8 +392,8 @@ public:
 		if (_cache.valid
 			&& _cache.size == previous.size()
 			&& _cache.bucket == bucket
-			&& _cache.previousBits == previous.constBits()
-			&& _cache.nextBits == next.constBits()
+			&& _cache.previousKey == previous.cacheKey()
+			&& _cache.nextKey == next.cacheKey()
 			&& !_cache.image.isNull()) {
 			return _cache.image;
 		}
@@ -425,8 +426,8 @@ public:
 		_cache.valid = true;
 		_cache.size = previous.size();
 		_cache.bucket = bucket;
-		_cache.previousBits = previous.constBits();
-		_cache.nextBits = next.constBits();
+		_cache.previousKey = previous.cacheKey();
+		_cache.nextKey = next.cacheKey();
 		_cache.image = image;
 		return image;
 	}
@@ -441,8 +442,8 @@ private:
 		bool valid = false;
 		QSize size;
 		int bucket = -1;
-		const uchar *previousBits = nullptr;
-		const uchar *nextBits = nullptr;
+		qint64 previousKey = 0;
+		qint64 nextKey = 0;
 		QImage image;
 	};
 

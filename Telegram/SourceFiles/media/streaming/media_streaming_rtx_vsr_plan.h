@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <cmath>
 
 namespace Media::Streaming {
 
@@ -75,6 +76,20 @@ struct RtxVsrSession {
 	int failures = 0;
 
 };
+
+enum class RtxSupport { Unknown, Yes, No };
+
+template <typename Probe, typename Drop>
+inline void ProbeRtxDeviceOnce(
+		RtxSupport &vsr,
+		RtxSupport &hdr,
+		Probe probe,
+		Drop drop) {
+	if (vsr == RtxSupport::Unknown && !probe()) {
+		drop();
+		vsr = hdr = RtxSupport::No;
+	}
+}
 
 [[nodiscard]] inline bool RtxAdapterQualifies(
 		unsigned vendorId,
@@ -157,6 +172,41 @@ struct RtxVsrToggle {
 		--size.height;
 	}
 	return size;
+}
+
+[[nodiscard]] inline RtxVsrSize RtxViewerTarget(RtxVsrSize source) {
+	source = RtxEvenSize(source);
+	if (source.isEmpty()) {
+		return {};
+	}
+	const auto twice = [](int value) {
+		return 2 * std::min(value, kRtxVsrMaxLongEdge / 2);
+	};
+	return { twice(source.width), twice(source.height) };
+}
+
+// Negative scale selects a 2560 x 1440 physical box, zero fits the viewport.
+[[nodiscard]] inline RtxVsrSize ViewerDisplaySize(
+		RtxVsrSize source,
+		RtxVsrSize viewport,
+		double dpr,
+		double scale) {
+	if (source.isEmpty() || viewport.isEmpty() || dpr <= 0.) {
+		return {};
+	}
+	auto factor = std::min(
+		double(viewport.width) / source.width,
+		double(viewport.height) / source.height);
+	if (scale < 0.) {
+		scale = std::min(2560. / source.width, 1440. / source.height);
+	}
+	if (scale > 0.) {
+		factor = std::min(factor, scale / dpr);
+	}
+	return {
+		std::max(1, int(std::round(source.width * factor))),
+		std::max(1, int(std::round(source.height * factor))),
+	};
 }
 
 enum class RtxVsrRejectReason {
@@ -402,6 +452,39 @@ enum class RtxVsrRejectReason {
 		int sourceMax,
 		int outputMax) {
 	return (sourceMax > 16) && (outputMax == 0);
+}
+
+enum class RtxHdrBackend { None, Ngx, Driver };
+
+[[nodiscard]] inline RtxHdrBackend ChooseRtxHdrBackend(
+		bool ngxAvailable,
+		bool driverEnabled) {
+	return ngxAvailable
+		? RtxHdrBackend::Ngx
+		: driverEnabled ? RtxHdrBackend::Driver : RtxHdrBackend::None;
+}
+
+enum class RtxHdrInputAction { Release, Hold, Render };
+
+[[nodiscard]] inline RtxHdrInputAction RtxHdrOnInput(
+		bool eligible,
+		bool samePresentation,
+		bool alreadyHeld) {
+	return !eligible
+		? RtxHdrInputAction::Release
+		: (samePresentation && !alreadyHeld)
+		? RtxHdrInputAction::Hold
+		: RtxHdrInputAction::Render;
+}
+
+[[nodiscard]] inline RtxVsrSession NoteRtxHdrResult(
+		RtxVsrSession session,
+		RtxVsrBackendResult result) {
+	if (result == RtxVsrBackendResult::Failed) {
+		session.state = RtxVsrSessionState::Blocked;
+		return session;
+	}
+	return NoteRtxVsrResult(session, result);
 }
 
 enum class RtxHdrDecision {

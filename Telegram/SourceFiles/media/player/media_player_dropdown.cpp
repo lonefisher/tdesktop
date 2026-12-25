@@ -965,7 +965,27 @@ void SpeedController::setQuality(VideoQuality quality) {
 	_changeQuality(quality);
 }
 
+void SpeedController::setDisplayAction(Fn<void(VideoDisplayAction)> action) {
+	_displayAction = std::move(action);
+}
+
 void SpeedController::fillMenu(not_null<Ui::DropdownMenu*> menu) {
+	if (_displayAction) {
+		const auto add = [&](QString text, VideoDisplayAction choice) {
+			menu->addAction(base::make_unique_q<Ui::Menu::Action>(
+				menu->menu(),
+				_st.menu.qualityMenu,
+				Ui::Menu::CreateAction(menu, text, [=] { _displayAction(choice); }),
+				nullptr,
+				nullptr));
+		};
+		add(tr::lng_fishgram_display_original(tr::now), VideoDisplayAction::Original);
+		add(tr::lng_fishgram_display_qhd(tr::now), VideoDisplayAction::Qhd);
+		add(tr::lng_fishgram_display_fit(tr::now), VideoDisplayAction::Fit);
+		add(tr::lng_fishgram_display_smaller(tr::now), VideoDisplayAction::Smaller);
+		add(tr::lng_fishgram_display_larger(tr::now), VideoDisplayAction::Larger);
+		menu->menu()->addSeparator(&_st.menu.dropdown.menu.separator);
+	}
 	if (_lookup) {
 		FillSpeedMenu(
 			menu->menu(),

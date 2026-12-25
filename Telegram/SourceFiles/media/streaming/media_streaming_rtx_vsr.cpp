@@ -32,9 +32,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #ifdef small
 #undef small
 #endif // small
+#include "media/streaming/media_streaming_rtx_hdr_win.h"
+#include <QDir>
+#include <QStandardPaths>
+#include <QTimer>
 #endif // Q_OS_WIN
 
 namespace Media::Streaming {
+
+rpl::event_stream<bool> &HdrToggleStream();
+
 namespace {
 
 bool &HdrOverlayNr() {
@@ -297,6 +304,21 @@ struct NvidiaStreamExtension {
 
 static_assert(sizeof(NvidiaStreamExtension) == sizeof(UINT) * 3);
 
+[[nodiscard]] DXGI_COLOR_SPACE_TYPE YuvColorSpace(VideoColor color) {
+	if (color.matrix == VideoMatrix::Bt2020) {
+		return color.fullRange
+			? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P2020
+			: DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P2020;
+	} else if (color.matrix == VideoMatrix::Bt709) {
+		return color.fullRange
+			? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709
+			: DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
+	}
+	return color.fullRange
+		? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P601
+		: DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601;
+}
+
 // NVIDIA TrueHDR (RTX Video HDR), version 4 method 3.
 // https://chromium.googlesource.com/chromium/src/+/b2fae4c98404bec282f24cd7d8a63aced9070fda/ui/gl/swap_chain_presenter.cc
 const GUID kNvidiaTrueHdrInterface = {
@@ -340,11 +362,54 @@ public:
 	}
 
 	[[nodiscard]] bool supported() {
-		return featureSupported(_vsrSupported);
+		if (_vsrSupported == Support::Unknown && onOwnerThread()) {
+			probeFeatures();
+		}
+		return _vsrSupported == Support::Yes;
 	}
 
 	[[nodiscard]] bool hdrSupported() {
-		return featureSupported(_hdrSupported);
+		if (_hdrSupported != Support::Unknown) {
+			return _hdrSupported == Support::Yes;
+		}
+		if (!onOwnerThread()) {
+			return false;
+		}
+		probeFeatures();
+		if (_hdrSupported == Support::No) {
+			return false;
+		}
+		if (_hdrCache.empty()) {
+			const auto cache = QStandardPaths::writableLocation(
+				QStandardPaths::CacheLocation);
+			if (!cache.isEmpty() && QDir().mkpath(cache)) {
+				_hdrCache = QDir::toNativeSeparators(cache).toStdWString();
+			}
+		}
+		const auto status = _trueHdr.prepare(_device.Get(), _hdrCache);
+		if (status == RtxTrueHdr::Status::Pending) {
+			if (!_hdrPolling) {
+				_hdrPolling = true;
+				QTimer::singleShot(150, [this] {
+					_hdrPolling = false;
+					if (hdrSupported()) {
+						HdrToggleStream().fire_copy(RtxVideoHdrEnabled());
+					}
+				});
+			}
+			return false;
+		}
+		_hdrBackend = ChooseRtxHdrBackend(
+			status == RtxTrueHdr::Status::Ready,
+			_driverHdr);
+		_hdrSupported = (_hdrBackend != RtxHdrBackend::None)
+			? Support::Yes
+			: Support::No;
+		return _hdrSupported == Support::Yes;
+	}
+
+	[[nodiscard]] bool hdrConfigurable() {
+		return hdrSupported() || _hdrPolling;
 	}
 
 	void noteToggledOn() {
@@ -367,9 +432,30 @@ public:
 		_hdrSampled = false;
 		_hdrSkip = {};
 		if (_hdrSupported == Support::No) {
+			_trueHdr.reset();
+			_vsrSupported = Support::Unknown;
 			_hdrSupported = Support::Unknown;
 		}
 		hidePopup(nullptr);
+	}
+
+	[[nodiscard]] bool yieldToInput(
+			const FrameWithInfo &frame,
+			const RtxEnhanceRequest &request) {
+		const auto hwnd = reinterpret_cast<HWND>(request.windowId);
+		const auto visible = _popup && _popupOwner == hwnd
+			&& IsWindowVisible(_popup) && _hdrVideo == request.videoTag;
+		const auto eligible = visible && !request.suspendHdr && !frame.alpha
+			&& !frame.sourceHdr && !(request.rotation % 360)
+			&& frame.index >= 0 && RtxVideoHdrEnabled() && windowOnHdrDisplay(hwnd);
+		const auto same = _popupRect == request.videoScreenPx
+			&& _popupHoles == request.controlHoles;
+		const auto action = RtxHdrOnInput(eligible, same, _hdrHeld);
+		_hdrHeld = (action == RtxHdrInputAction::Hold);
+		if (action == RtxHdrInputAction::Release) {
+			hidePopup(hwnd);
+		}
+		return action != RtxHdrInputAction::Render;
 	}
 
 	void releaseWindow(quintptr windowId) {
@@ -587,11 +673,7 @@ public:
 	}
 
 private:
-	enum class Support {
-		Unknown,
-		Yes,
-		No,
-	};
+	using Support = RtxSupport;
 	enum class InputKind {
 		None,
 		Nv12,
@@ -641,7 +723,7 @@ private:
 	Processor(const Processor &) = delete;
 	Processor &operator=(const Processor &) = delete;
 	~Processor() {
-		destroyPopup();
+		dropDevice();
 	}
 
 	[[nodiscard]] bool onOwnerThread() {
@@ -685,6 +767,7 @@ private:
 		_enumerator.Reset();
 		_input.Reset();
 		_inputStaging.Reset();
+		_hdrTexture.Reset();
 		_output.Reset();
 		_outputStaging.Reset();
 		_inWidth = _inHeight = _outWidth = _outHeight = 0;
@@ -693,6 +776,14 @@ private:
 	}
 
 	void dropDevice() {
+		destroyPopup();
+		if (_context) {
+			_context->ClearState();
+			_context->Flush();
+		}
+		_trueHdr.reset();
+		_hdrBackend = RtxHdrBackend::None;
+		_driverHdr = false;
 		releaseProcessor();
 		_videoContext1.Reset();
 		_videoContext.Reset();
@@ -703,15 +794,12 @@ private:
 		_hdrSupported = Support::Unknown;
 	}
 
-	[[nodiscard]] bool featureSupported(Support &slot) {
-		if (slot == Support::Unknown) {
-			if (!probe()) {
-				dropDevice();
-				_vsrSupported = Support::No;
-				_hdrSupported = Support::No;
-			}
-		}
-		return slot == Support::Yes;
+	void probeFeatures() {
+		ProbeRtxDeviceOnce(_vsrSupported, _hdrSupported, [&] {
+			return probe();
+		}, [&] {
+			dropDevice();
+		});
 	}
 
 	template <typename T>
@@ -841,7 +929,7 @@ private:
 	}
 
 	[[nodiscard]] bool probe() {
-		if (!onOwnerThread() || !ensureDevice()) {
+		if (!ensureDevice()) {
 			return false;
 		}
 		D3D11_VIDEO_PROCESSOR_CONTENT_DESC content = {};
@@ -883,9 +971,7 @@ private:
 			&kNvidiaTrueHdrInterface,
 			UINT(sizeof(hdrFlag)),
 			&hdrFlag);
-		_hdrSupported = (SUCCEEDED(hdrHr) && hdrFlag == 1u)
-			? Support::Yes
-			: Support::No;
+		_driverHdr = SUCCEEDED(hdrHr) && hdrFlag == 1u;
 		processor->Release();
 		enumerator->Release();
 		return true;
@@ -930,8 +1016,10 @@ private:
 		const auto inputFormat = (source.kind == InputKind::Nv12)
 			? DXGI_FORMAT_NV12
 			: DXGI_FORMAT_B8G8R8A8_UNORM;
-		const auto outputFormat = hdr
-			? DXGI_FORMAT_R16G16B16A16_FLOAT
+		const auto ngx = hdr && (_hdrBackend == RtxHdrBackend::Ngx);
+		const auto outputFormat = ngx
+			? DXGI_FORMAT_R8G8B8A8_UNORM
+			: hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT
 			: DXGI_FORMAT_B8G8R8A8_UNORM;
 		D3D11_VIDEO_PROCESSOR_CONTENT_DESC content = {};
 		content.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
@@ -1011,14 +1099,14 @@ private:
 				output.width,
 				output.height,
 				outputFormat,
-				D3D11_BIND_RENDER_TARGET,
+				D3D11_BIND_RENDER_TARGET | (ngx ? UINT(D3D11_BIND_SHADER_RESOURCE) : 0u),
 				D3D11_USAGE_DEFAULT,
 				0)
 			&& createTexture(
 				&outputStaging,
 				output.width,
 				output.height,
-				outputFormat,
+				ngx ? DXGI_FORMAT_R16G16B16A16_FLOAT : outputFormat,
 				0,
 				D3D11_USAGE_STAGING,
 				D3D11_CPU_ACCESS_READ);
@@ -1074,6 +1162,17 @@ private:
 		_outputStaging.Reset(outputStaging);
 		_inputView.Reset(inputView);
 		_outputView.Reset(outputView);
+		if (ngx) {
+			ID3D11Texture2D *texture = nullptr;
+			if (!createTexture(&texture, output.width, output.height,
+					DXGI_FORMAT_R16G16B16A16_FLOAT,
+					D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
+					D3D11_USAGE_DEFAULT, 0)) {
+				releaseProcessor();
+				return false;
+			}
+			_hdrTexture.Reset(texture);
+		}
 		_kind = source.kind;
 		_hdrOutput = hdr;
 		_inWidth = source.size.width;
@@ -1081,19 +1180,15 @@ private:
 		_outWidth = output.width;
 		_outHeight = output.height;
 		if (_videoContext1) {
-			const auto yuvSpace = (_inHeight >= 720)
-				? DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
-				: DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601;
-			const auto inputSpace = (_kind == InputKind::Nv12)
-				? yuvSpace
-				: DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
-			_videoContext1->VideoProcessorSetStreamColorSpace1(
-				_processor.Get(),
-				0,
-				inputSpace);
+			if (_kind == InputKind::Bgra) {
+				_videoContext1->VideoProcessorSetStreamColorSpace1(
+					_processor.Get(),
+					0,
+					DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+			}
 			_videoContext1->VideoProcessorSetOutputColorSpace1(
 				_processor.Get(),
-				hdr
+				(hdr && !ngx)
 					? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
 					: DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
 		} else if (hdr) {
@@ -1138,6 +1233,12 @@ private:
 		const auto stride = int(mapped.RowPitch);
 		auto *dest = static_cast<unsigned char *>(mapped.pData);
 		const auto yuv = source.yuv;
+		if (_videoContext1 && yuv) {
+			_videoContext1->VideoProcessorSetStreamColorSpace1(
+				_processor.Get(),
+				0,
+				YuvColorSpace(yuv->color));
+		}
 		auto wrote = false;
 		if (!yuv || !yuv->y.data || !yuv->u.data) {
 			wrote = false;
@@ -1452,9 +1553,13 @@ private:
 					box.bottom,
 				};
 				RECT overlap = {};
-				if (!IntersectRect(&overlap, &rect, &info.rcMonitor)) {
+				if (desc.Monitor != monitor
+					|| !IntersectRect(&overlap, &rect, &info.rcMonitor)) {
 					continue;
 				}
+				_hdrPeak = (desc.MaxLuminance >= 400.f && desc.MaxLuminance <= 2000.f)
+					? unsigned(desc.MaxLuminance + 0.5f)
+					: 1000u;
 				const auto space = desc.ColorSpace;
 				_hdrMonitorOn = (
 					space == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
@@ -1488,7 +1593,7 @@ private:
 
 	void finishHdr(RtxVsrBackendResult result) {
 		const auto before = _hdrSession.state;
-		_hdrSession = NoteRtxVsrResult(_hdrSession, result);
+		_hdrSession = NoteRtxHdrResult(_hdrSession, result);
 		if (!_hdrFailureLogged
 			&& before == RtxVsrSessionState::Ready
 			&& RtxVsrBlocked(_hdrSession)) {
@@ -1506,20 +1611,23 @@ private:
 			_popup = nullptr;
 		}
 		_popupOwner = nullptr;
+		_popupRect = {};
+		_popupHoles = {};
 		_swap.Reset();
 		_swapWidth = _swapHeight = 0;
 	}
 
 	void hidePopup(HWND owner) {
 		if (!_popup || !IsWindow(_popup)) {
-			_popup = nullptr;
-			_popupOwner = nullptr;
+			destroyPopup();
 			return;
 		}
 		if (owner && _popupOwner != owner) {
 			return;
 		}
-		ShowWindow(_popup, SW_HIDE);
+		if (IsWindowVisible(_popup)) {
+			ShowWindow(_popup, SW_HIDE);
+		}
 	}
 
 	[[nodiscard]] bool ensurePopup(HWND owner, QRect screen) {
@@ -1527,9 +1635,7 @@ private:
 			return false;
 		}
 		if (_popup && !IsWindow(_popup)) {
-			_popup = nullptr;
-			_popupOwner = nullptr;
-			_swap.Reset();
+			destroyPopup();
 		}
 		if (_popup && _popupOwner != owner) {
 			destroyPopup();
@@ -1568,26 +1674,35 @@ private:
 			}
 			_popupOwner = owner;
 		}
-		SetWindowPos(
+		if (_popupRect == screen) {
+			return true;
+		}
+		return SetWindowPos(
 			_popup,
 			HWND_TOP,
 			screen.x(),
 			screen.y(),
 			screen.width(),
 			screen.height(),
-			SWP_NOACTIVATE | SWP_NOZORDER);
-		return true;
+			SWP_NOACTIVATE | SWP_NOZORDER) != FALSE;
 	}
 
-	void applyHoles(QRect screen, const QRegion &holes) {
-		if (!_popup) {
-			return;
+	[[nodiscard]] bool applyHoles(QRect screen, const QRegion &holes) {
+		if (_popupRect == screen && _popupHoles == holes) {
+			return true;
 		}
 		if (holes.isEmpty()) {
-			SetWindowRgn(_popup, nullptr, TRUE);
-			return;
+			if (!_popupHoles.isEmpty() && !SetWindowRgn(_popup, nullptr, TRUE)) {
+				return false;
+			}
+			_popupRect = screen;
+			_popupHoles = {};
+			return true;
 		}
 		auto region = CreateRectRgn(0, 0, screen.width(), screen.height());
+		if (!region) {
+			return false;
+		}
 		for (const auto &hole : holes) {
 			const auto local = hole.translated(-screen.x(), -screen.y());
 			const auto clipped = local.intersected(
@@ -1600,10 +1715,23 @@ private:
 				clipped.top(),
 				clipped.left() + clipped.width(),
 				clipped.top() + clipped.height());
-			CombineRgn(region, region, holeRegion, RGN_DIFF);
-			DeleteObject(holeRegion);
+			const auto ok = holeRegion
+				&& CombineRgn(region, region, holeRegion, RGN_DIFF) != ERROR;
+			if (holeRegion) {
+				DeleteObject(holeRegion);
+			}
+			if (!ok) {
+				DeleteObject(region);
+				return false;
+			}
 		}
-		SetWindowRgn(_popup, region, TRUE);
+		if (!SetWindowRgn(_popup, region, TRUE)) {
+			DeleteObject(region);
+			return false;
+		}
+		_popupRect = screen;
+		_popupHoles = holes;
+		return true;
 	}
 
 	[[nodiscard]] bool ensureSwap(int width, int height) {
@@ -1707,11 +1835,15 @@ private:
 			&info));
 	}
 
+	[[nodiscard]] ID3D11Texture2D *hdrResult() const {
+		return _hdrTexture ? _hdrTexture.Get() : _output.Get();
+	}
+
 	[[nodiscard]] bool hdrOutputBlank(int sourceLumaMax) {
 		if (sourceLumaMax <= 16 || !_outputStaging || !_output) {
 			return false;
 		}
-		_context->CopyResource(_outputStaging.Get(), _output.Get());
+		_context->CopyResource(_outputStaging.Get(), hdrResult());
 		_context->Flush();
 		D3D11_MAPPED_SUBRESOURCE mapped = {};
 		if (FAILED(_context->Map(
@@ -1772,10 +1904,11 @@ private:
 		if (FAILED(_swap->GetBuffer(0, IID_PPV_ARGS(&buffer))) || !buffer) {
 			return false;
 		}
-		_context->CopyResource(buffer, _output.Get());
+		_context->CopyResource(buffer, hdrResult());
 		buffer->Release();
-		const auto presented = _swap->Present(0, 0);
-		return SUCCEEDED(presented) || presented == DXGI_STATUS_OCCLUDED;
+		const auto result = _swap->Present(0, 0);
+		_hdrOccluded = (result == DXGI_STATUS_OCCLUDED);
+		return result == S_OK || _hdrOccluded;
 	}
 
 	[[nodiscard]] static RtxVsrSize evenSize(RtxVsrSize size) {
@@ -1791,6 +1924,13 @@ private:
 	[[nodiscard]] bool presentHdr(
 			const FrameWithInfo &frame,
 			const RtxEnhanceRequest &request) {
+		_hdrHeld = false;
+		if (_hdrVideo != request.videoTag || _hdrOwner != request.windowId) {
+			_hdrVideo = request.videoTag;
+			_hdrOwner = request.windowId;
+			_hdrSession = ResetRtxVsrSession();
+			_hdrSampled = _hdrFailureLogged = _hdrLoggedActive = false;
+		}
 		if (request.suspendHdr) {
 			hidePopup(reinterpret_cast<HWND>(request.windowId));
 			return false;
@@ -1800,9 +1940,14 @@ private:
 		const auto hwnd = reinterpret_cast<HWND>(request.windowId);
 		const auto displayHdr = windowOnHdrDisplay(hwnd);
 		const auto rotated = (request.rotation % 360) != 0;
+		const auto supportedHdr = displayHdr && hdrSupported();
+		if (displayHdr && !supportedHdr && _hdrSupported == Support::Unknown) {
+			hidePopup(hwnd);
+			return false;
+		}
 		const auto reason = RtxHdrSkipReasonFor(
 			true,
-			hdrSupported(),
+			!displayHdr || supportedHdr,
 			RtxVsrBlocked(_hdrSession),
 			displayHdr,
 			frame.sourceHdr,
@@ -1855,6 +2000,7 @@ private:
 				request.targetPixels.height(),
 			});
 		const auto vsr = !request.toneMapOnly
+			&& RtxVideoSuperResolutionEnabled()
 			&& !RtxVsrBlocked(_session)
 			&& supported()
 			&& (outputs.count > 0);
@@ -1886,6 +2032,10 @@ private:
 			hidePopup(hwnd);
 			return false;
 		}
+		if (_hdrOutput && _hdrWithVsr != vsr) {
+			releaseProcessor();
+		}
+		_hdrWithVsr = vsr;
 		if (!ensurePopup(hwnd, request.videoScreenPx)
 			|| !ensureSwap(output.width, output.height)
 			|| !ensureProcessor(source, output, true)) {
@@ -1898,6 +2048,7 @@ private:
 			? uploadNv12(source)
 			: uploadBgra(source);
 		if (!uploaded) {
+			finishHdr(RtxVsrBackendResult::Failed);
 			logHdrSkip("upload", request.videoTag, source.size);
 			hidePopup(hwnd);
 			return false;
@@ -1905,8 +2056,12 @@ private:
 		auto usedVsr = false;
 		if (vsr) {
 			usedVsr = setVsrExtension(true);
+			if (!usedVsr) {
+				logHdrSkip("vsr-driver-rejected", request.videoTag, source.size);
+			}
 		}
-		if (!setHdrExtension(true)) {
+		const auto ngx = (_hdrBackend == RtxHdrBackend::Ngx);
+		if (!ngx && !setHdrExtension(true)) {
 			finishHdr(RtxVsrBackendResult::Unsupported);
 			logHdrSkip("driver-rejected", request.videoTag, source.size);
 			hidePopup(hwnd);
@@ -1915,9 +2070,10 @@ private:
 		if (!bltOutput()) {
 			auto recovered = false;
 			if (usedVsr && _processor) {
-				setVsrExtension(false);
-				setHdrExtension(true);
-				recovered = bltOutput();
+				recovered = setVsrExtension(false)
+					&& (ngx || setHdrExtension(true))
+					&& bltOutput();
+				logHdrSkip("vsr-blt", request.videoTag, source.size);
 				usedVsr = false;
 			}
 			if (!recovered) {
@@ -1926,6 +2082,13 @@ private:
 				hidePopup(hwnd);
 				return false;
 			}
+		}
+		if (ngx && !_trueHdr.evaluate(
+				_context.Get(), _output.Get(), _hdrTexture.Get(), _hdrPeak)) {
+			finishHdr(RtxVsrBackendResult::Failed);
+			logHdrSkip("ngx-evaluate", request.videoTag, source.size);
+			hidePopup(hwnd);
+			return false;
 		}
 		if (!_hdrSampled && source.lumaMax > 16) {
 			if (hdrOutputBlank(source.lumaMax)) {
@@ -1936,17 +2099,31 @@ private:
 			}
 			_hdrSampled = true;
 		}
-		if (!copyToSwap()) {
+		if (!copyToSwap()
+			|| !applyHoles(request.videoScreenPx, request.controlHoles)) {
 			finishHdr(RtxVsrBackendResult::Failed);
 			logHdrSkip("present", request.videoTag, source.size);
 			hidePopup(hwnd);
 			return false;
 		}
-		applyHoles(request.videoScreenPx, request.controlHoles);
-		ShowWindow(_popup, SW_SHOWNOACTIVATE);
+		if (!IsWindowVisible(_popup)) {
+			ShowWindow(_popup, SW_SHOWNOACTIVATE);
+		}
+		if (_hdrOccluded || !IsWindowVisible(_popup)) {
+			return false;
+		}
 		finishHdr(RtxVsrBackendResult::Ok);
 		if (usedVsr) {
 			finish(RtxVsrBackendResult::Ok);
+			LogUpscale(
+				_upscaleGate,
+				source.size,
+				output,
+				frame.format,
+				frame.avPixelFormat,
+				request.path,
+				request.videoTag,
+				DesktopColor());
 			if (!_loggedActive) {
 				_loggedActive = true;
 				LOG(("VSR Info: NVIDIA RTX video super resolution is active."));
@@ -1954,7 +2131,8 @@ private:
 		}
 		if (!_hdrLoggedActive) {
 			_hdrLoggedActive = true;
-			LOG(("RTX HDR Info: NVIDIA RTX video HDR is active."));
+			LOG(("RTX HDR Info: frame presented via %1.")
+				.arg(ngx ? "NGX TrueHDR" : "driver video processor"));
 		}
 		return true;
 	}
@@ -1989,8 +2167,22 @@ private:
 	ComPtr<ID3D11VideoProcessorInputView> _inputView;
 	ComPtr<ID3D11VideoProcessorOutputView> _outputView;
 	ComPtr<IDXGISwapChain1> _swap;
+	ComPtr<ID3D11Texture2D> _hdrTexture;
+	RtxTrueHdr _trueHdr;
+	std::wstring _hdrCache;
+	RtxHdrBackend _hdrBackend = RtxHdrBackend::None;
+	bool _driverHdr = false;
+	bool _hdrPolling = false;
+	bool _hdrHeld = false;
+	bool _hdrOccluded = false;
+	quint64 _hdrVideo = 0;
+	quintptr _hdrOwner = 0;
+	unsigned _hdrPeak = 1000;
+	QRect _popupRect;
+	QRegion _popupHoles;
 	Cache _cache;
 	bool _hdrOutput = false;
+	bool _hdrWithVsr = false;
 	bool _hdrLoggedActive = false;
 	bool _hdrFailureLogged = false;
 	bool _hdrSampled = false;
@@ -2153,6 +2345,14 @@ bool RtxVideoHdrSupported() {
 #endif // Q_OS_WIN
 }
 
+bool RtxVideoHdrConfigurable() {
+#if defined Q_OS_WIN
+	return Processor::Instance().hdrConfigurable();
+#else
+	return false;
+#endif
+}
+
 void RtxVideoHdrNoteToggled(bool enabled) {
 	if (!enabled) {
 #if defined Q_OS_WIN
@@ -2228,6 +2428,16 @@ QRect RtxScreenRect(
 	}
 #endif // Q_OS_WIN
 	return rect;
+}
+
+bool RtxHdrYieldToInput(
+		const FrameWithInfo &frame,
+		const RtxEnhanceRequest &request) {
+#if defined Q_OS_WIN
+	return Processor::Instance().yieldToInput(frame, request);
+#else
+	return true;
+#endif
 }
 
 bool RtxHdrOverlayIncludesNr() {

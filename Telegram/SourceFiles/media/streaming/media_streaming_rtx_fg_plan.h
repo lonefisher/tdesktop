@@ -30,6 +30,7 @@ inline constexpr auto kRtxFgFailureBudget = 3;
 enum class RtxFgDecision {
 	ShowSource,
 	Interpolate,
+	HoldLast,
 };
 
 enum class RtxFgReason {
@@ -72,6 +73,33 @@ struct RtxFgPlan {
 	std::int64_t nextWake = 0;
 };
 
+template <typename Image>
+struct RtxFgHold {
+	std::int64_t previous = 0;
+	std::int64_t next = 0;
+	Image image;
+
+	[[nodiscard]] Image select(
+			RtxFgDecision decision,
+			std::int64_t previousKey,
+			std::int64_t nextKey,
+			const Image &generated) {
+		if (decision == RtxFgDecision::ShowSource
+			|| previous != previousKey
+			|| next != nextKey) {
+			*this = {};
+		}
+		if (decision == RtxFgDecision::HoldLast) {
+			return image;
+		}
+		if (decision == RtxFgDecision::Interpolate && !generated.isNull()) {
+			*this = { previousKey, nextKey, generated };
+			return image;
+		}
+		return {};
+	}
+};
+
 struct RtxFgClock {
 	bool enabled = false;
 	bool supported = false;
@@ -92,6 +120,7 @@ struct RtxFgClock {
 	std::int64_t nextPosition = 0;
 	std::int64_t now = 0;
 	int refreshMs = 0;
+	int generationMs = 0;
 	std::int64_t waitingSince = 0;
 };
 
@@ -194,9 +223,26 @@ struct RtxFgClock {
 	return previousPosition + std::int64_t(std::llround(span * timestep));
 }
 
+template <typename Frame>
+[[nodiscard]] inline bool RtxFgPairReady(
+		const Frame &previous,
+		const Frame &next,
+		std::int64_t unknown,
+		std::int64_t finished) {
+	return previous.displayed != unknown
+		&& previous.display != unknown
+		&& previous.position != unknown
+		&& previous.position != finished
+		&& next.displayed == unknown
+		&& next.display != unknown
+		&& next.position != unknown
+		&& next.position != finished;
+}
+
 [[nodiscard]] inline RtxFgPlan PlanRtxFrameGeneration(const RtxFgClock &clock) {
 	auto plan = RtxFgPlan();
 	const auto refresh = RtxFgRefreshMs(clock.refreshMs);
+	const auto lead = std::clamp(clock.generationMs, 0, refresh - 1);
 	const auto stop = [&](RtxFgReason reason) {
 		plan.reason = reason;
 		return plan;
@@ -224,7 +270,8 @@ struct RtxFgClock {
 		if (clock.waitingSince > 0
 			&& clock.now >= clock.waitingSince
 			&& (clock.now - clock.waitingSince) < kRtxFgMaxGapMs) {
-			plan.nextWake = clock.now + refresh;
+			plan.nextWake = clock.now + refresh
+				- ((clock.now == clock.waitingSince) ? lead : 0);
 		}
 		return plan;
 	}
@@ -248,20 +295,27 @@ struct RtxFgClock {
 	if (gap < minGap) {
 		return stop(RtxFgReason::GapShort);
 	}
-	const auto inside = (clock.now > clock.previousDisplay)
-		&& (clock.now < clock.nextDisplay);
-	if (inside && (clock.now + refresh) < clock.nextDisplay) {
-		plan.nextWake = clock.now + refresh;
+	const auto sample = clock.now + lead;
+	const auto late = (clock.now > clock.previousDisplay)
+		&& (clock.now < clock.nextDisplay)
+		&& (sample - clock.previousDisplay) * 1000
+			> gap * (1000 - kRtxFgEndpointMilli);
+	if (late) {
+		plan.decision = RtxFgDecision::HoldLast;
+		plan.reason = RtxFgReason::Endpoint;
+		return plan;
 	}
-	if (!inside) {
+	const auto wake = std::max(clock.now, clock.previousDisplay) + refresh;
+	if (wake < clock.nextDisplay) {
+		plan.nextWake = wake - lead;
+	}
+	if (clock.now <= clock.previousDisplay || clock.now >= clock.nextDisplay) {
 		plan.reason = RtxFgReason::Endpoint;
 		return plan;
 	}
 	const auto timestep = float(
-		double(clock.now - clock.previousDisplay) / double(gap));
-	const auto endpoint = (timestep * 1000.f) < float(kRtxFgEndpointMilli)
-		|| (timestep * 1000.f) > float(1000 - kRtxFgEndpointMilli);
-	if (endpoint) {
+		double(sample - clock.previousDisplay) / double(gap));
+	if (timestep * 1000.f < float(kRtxFgEndpointMilli)) {
 		plan.reason = RtxFgReason::Endpoint;
 		return plan;
 	}

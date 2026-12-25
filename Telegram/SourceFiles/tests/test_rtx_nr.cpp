@@ -362,6 +362,34 @@ void TestEnhanceBar() {
 	Check(!IncludeControlBarInHdrCutout(false), "hidden bar is not cut out");
 }
 
+void TestCacheKey() {
+	const auto source = RtxNrCacheKey{ 1, 42, 101, nullptr, 3840, 2160 };
+	auto picture = source;
+	Check(picture == source, "repeat draw reuses NR");
+	++picture.imageKey;
+	Check(picture != source, "generated frame differs from source");
+	const auto first = picture;
+	++picture.imageKey;
+	Check(picture != first, "different generated samples never share NR");
+	picture = source;
+	picture.width /= 2;
+	Check(picture != source, "width change invalidates NR");
+	picture = source;
+	picture.height /= 2;
+	Check(picture != source, "height change invalidates NR");
+	picture = source;
+	++picture.epoch;
+	Check(picture != source, "seek invalidates NR");
+	picture = source;
+	++picture.index;
+	Check(picture != source, "recycled image at next index invalidates NR");
+	const auto yuv = RtxNrCacheKey{ 1, 42, 0, &source, 1920, 1080 };
+	picture = yuv;
+	Check(picture == yuv, "repeat YUV draw reuses NR");
+	picture.luma = &first;
+	Check(picture != yuv, "changed YUV plane invalidates NR");
+}
+
 void TestHistory() {
 	auto clock = RtxNrClock();
 	Check(RtxNrTakeReset(clock), "first frame resets");
@@ -381,6 +409,7 @@ int main() {
 	TestGate();
 	TestCreateBudgetAndHdrPlace();
 	TestEnhanceBar();
+	TestCacheKey();
 	TestHistory();
 	if (Failed) {
 		std::fprintf(stderr, "rtx dlss nr plan tests failed: %d\n", Failed);

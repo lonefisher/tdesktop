@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "data/data_audio_msg_id.h"
+#include "media/streaming/media_streaming_video_color.h"
 #include "ui/image/image_prepare.h"
 #include "ui/rect_part.h"
 
@@ -192,6 +193,7 @@ struct FrameYUV {
 	FrameChannel y;
 	FrameChannel u;
 	FrameChannel v;
+	VideoColor color;
 };
 
 struct NativeFrame {

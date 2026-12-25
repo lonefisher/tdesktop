@@ -18,6 +18,21 @@ namespace {
 
 constexpr auto kSkipInvalidDataPackets = 10;
 
+[[nodiscard]] VideoColor FrameColor(const AVFrame *frame) {
+	const auto matrix = (frame->colorspace == AVCOL_SPC_BT709)
+		? VideoMatrix::Bt709
+		: (frame->colorspace == AVCOL_SPC_BT470BG
+			|| frame->colorspace == AVCOL_SPC_SMPTE170M)
+		? VideoMatrix::Bt601
+		: (frame->colorspace == AVCOL_SPC_BT2020_NCL)
+		? VideoMatrix::Bt2020
+		: VideoMatrix::Unspecified;
+	const auto full = (frame->color_range == AVCOL_RANGE_JPEG)
+		|| (frame->color_range == AVCOL_RANGE_UNSPECIFIED
+			&& frame->format == AV_PIX_FMT_YUVJ420P);
+	return ResolveVideoColor(matrix, full, frame->height);
+}
+
 } // namespace
 
 crl::time FramePosition(const Stream &stream) {
@@ -141,8 +156,28 @@ bool TransferFrame(
 		LogError(u"av_hwframe_transfer_data"_q, error);
 		return false;
 	}
+	transferredFrame->colorspace = decodedFrame->colorspace;
+	transferredFrame->color_range = decodedFrame->color_range;
 	FFmpeg::ClearFrameMemory(decodedFrame);
 	return true;
+}
+
+bool ConfigureVideoColor(SwsContext *scale, VideoColor color) {
+	const auto matrix = (color.matrix == VideoMatrix::Bt709)
+		? SWS_CS_ITU709
+		: (color.matrix == VideoMatrix::Bt2020)
+		? SWS_CS_BT2020
+		: SWS_CS_ITU601;
+	const auto coefficients = sws_getCoefficients(matrix);
+	return sws_setColorspaceDetails(
+		scale,
+		coefficients,
+		color.fullRange ? 1 : 0,
+		coefficients,
+		1,
+		0,
+		1 << 16,
+		1 << 16) >= 0;
 }
 
 QImage ConvertFrame(
@@ -198,7 +233,14 @@ QImage ConvertFrame(
 			frame,
 			resize,
 			&stream.swscale);
-		if (!stream.swscale) {
+		const auto yuv = (frame->format == AV_PIX_FMT_YUV420P)
+			|| (frame->format == AV_PIX_FMT_YUVJ420P)
+			|| (frame->format == AV_PIX_FMT_YUVA420P)
+			|| (frame->format == AV_PIX_FMT_NV12);
+		if (!stream.swscale
+			|| (yuv && !ConfigureVideoColor(
+				stream.swscale.get(),
+				FrameColor(frame)))) {
 			return QImage();
 		}
 
@@ -234,6 +276,7 @@ FrameYUV ExtractYUV(Stream &stream, AVFrame *frame) {
 		.y = { .data = frame->data[0], .stride = frame->linesize[0] },
 		.u = { .data = frame->data[1], .stride = frame->linesize[1] },
 		.v = { .data = frame->data[2], .stride = frame->linesize[2] },
+		.color = FrameColor(frame),
 	};
 }
 

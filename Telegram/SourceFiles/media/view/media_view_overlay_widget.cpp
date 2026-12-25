@@ -496,6 +496,7 @@ struct OverlayWidget::Streamed {
 		Fn<void()> waitingCallback);
 
 	Streaming::Instance instance;
+	Streaming::RtxFgHold<QImage> fgHold;
 	std::unique_ptr<PlaybackControls> controls;
 	std::unique_ptr<PlaybackSponsored> sponsored;
 	std::unique_ptr<base::PowerSaveBlocker> powerSaveBlocker;
@@ -780,6 +781,11 @@ OverlayWidget::OverlayWidget()
 				|| !Ui::Platform::IsMaximizedNatively(_window)) {
 				savePosition();
 			}
+		} else if (type == QEvent::DevicePixelRatioChange) {
+			if (videoShown() && _streamed->controls) {
+				resizeContentByScreenSize();
+				update();
+			}
 		} else if (type == QEvent::Resize) {
 			const auto size = static_cast<QResizeEvent*>(e.get())->size();
 			DEBUG_LOG(("Viewer Pos: Resized to %1, %2")
@@ -1027,6 +1033,9 @@ OverlayWidget::OverlayWidget()
 	) | rpl::skip(1) | rpl::on_next(repaintVideo, lifetime());
 	Streaming::RtxVideoFrameGenerationEnabledValue(
 	) | rpl::skip(1) | rpl::on_next([=](bool) {
+		if (_streamed) {
+			_streamed->fgHold = {};
+		}
 		scheduleFrameGeneration();
 		repaintVideo(false);
 	}, lifetime());
@@ -1614,39 +1623,51 @@ Streaming::FrameWithInfo OverlayWidget::videoFrameWithInfo(
 			.index = -2,
 			.alpha = _streamed->instance.info().video.alpha,
 		};
-	const auto generated = frameGenerationPlan();
+	auto anchors = Streaming::InterpolationAnchors();
+	const auto generated = _fgSourcePending
+		? Streaming::RtxFgPlan()
+		: frameGenerationPlan(anchors);
+	auto image = QImage();
 	if (generated.decision == Streaming::RtxFgDecision::Interpolate) {
-		const auto anchors = _streamed->instance.interpolationAnchors();
-		auto image = Streaming::RtxGeneratedFrame(
+		const auto started = crl::now();
+		image = Streaming::RtxGeneratedFrame(
 			anchors.previous,
 			anchors.next,
 			generated.timestep);
-		if (!image.isNull()) {
-			info.image = std::move(image);
-			info.yuv = nullptr;
-			info.nativeFrame = nullptr;
-			info.format = Streaming::FrameFormat::ARGB32;
-			info.alpha = false;
-			info.avPixelFormat = -1;
-			if (info.index < 0) {
-				info.index = anchors.previousIndex;
-			}
+		const auto elapsed = crl::now() - started;
+		if (!image.isNull() && elapsed > 0) {
+			_lastGenerationMs = elapsed;
 		}
 	}
-	// contentGeometry() already stores the unrotated frame rectangle.
-	// The painted size is that rectangle times the widget's device ratio.
+	image = _streamed->fgHold.select(
+		generated.decision,
+		anchors.previous.cacheKey(),
+		anchors.next.cacheKey(),
+		image);
+	if (!image.isNull()) {
+		info.image = std::move(image);
+		info.yuv = nullptr;
+		info.nativeFrame = nullptr;
+		info.format = Streaming::FrameFormat::ARGB32;
+		info.alpha = false;
+		info.avPixelFormat = -1;
+		if (info.index < 0) {
+			info.index = anchors.previousIndex;
+		}
+	}
 	const auto geometry = contentGeometry();
-	const auto ratio = std::max(
-		float64(widget()->devicePixelRatioF()),
-		float64(style::DevicePixelRatio()));
-	const auto target = QSize(
-		int(std::ceil(geometry.rect.width() * ratio)),
-		int(std::ceil(geometry.rect.height() * ratio)));
+	const auto source = info.yuv ? info.yuv->size : info.image.size();
+	const auto intermediate = Streaming::RtxViewerTarget({
+		source.width(),
+		source.height(),
+	});
+	const auto target = QSize(intermediate.width, intermediate.height);
 	auto request = Streaming::RtxEnhanceRequest{
 		.targetPixels = target,
 		.videoTag = quint64(streamedIndex()),
 		.rotation = int(std::lround(geometry.rotation)),
 		.suspendHdr = (_menu != nullptr)
+			|| (_streamed->controls && _streamed->controls->hasMenu())
 			|| (_dropdown && !_dropdown->isHidden()),
 		.viewerNr = true,
 		.viewerFullscreen = _fullscreen,
@@ -1706,27 +1727,38 @@ Streaming::FrameWithInfo OverlayWidget::videoFrameWithInfo(
 		request.controlHoles = screenHoles;
 	}
 #endif // Q_OS_WIN
-	if (Streaming::EnhancementYieldsToInput(ViewerInputPending())) {
+	if (Streaming::EnhancementYieldsToInput(ViewerInputPending())
+		&& Streaming::RtxHdrYieldToInput(info, request)) {
 		noteEnhanceSkipInput();
-		Streaming::RtxHdrReleaseWindow(quintptr(widget()->window()->winId()));
-		return info;
+	} else {
+		const auto started = crl::now();
+		info = Streaming::WithRtxEnhanced(std::move(info), request);
+		if (!Streaming::RtxHdrOverlayIncludesNr()) {
+			info = Streaming::WithRtxDlssNr(
+				std::move(info),
+				_fullscreen,
+				std::max(width(), height()));
+		}
+		_lastEnhanceMs = crl::now() - started;
 	}
-	const auto started = crl::now();
-	info = Streaming::WithRtxEnhanced(std::move(info), request);
-	if (!Streaming::RtxHdrOverlayIncludesNr()) {
-		info = Streaming::WithRtxDlssNr(
+	if ((info.format == Streaming::FrameFormat::YUV420
+			|| info.format == Streaming::FrameFormat::NV12)
+		&& !info.sourceHdr
+		&& Streaming::RtxVideoFrameGenerationEnabled()) {
+		return Streaming::ApplyRtxImage(
 			std::move(info),
-			_fullscreen,
-			std::max(width(), height()));
+			currentVideoFrameImage());
 	}
-	_lastEnhanceMs = crl::now() - started;
 	return info;
 }
 
-Streaming::RtxFgPlan OverlayWidget::frameGenerationPlan() const {
+Streaming::RtxFgPlan OverlayWidget::frameGenerationPlan(
+		Streaming::InterpolationAnchors &anchors) const {
 	auto clock = Streaming::RtxFgClock();
 	clock.enabled = Streaming::RtxVideoFrameGenerationEnabled();
-	if (!clock.enabled || !_streamed) {
+	if (!clock.enabled
+		|| !_streamed
+		|| !_streamed->instance.player().ready()) {
 		return Streaming::PlanRtxFrameGeneration(clock);
 	}
 	clock.supported = Streaming::RtxVideoFrameGenerationSupported();
@@ -1740,9 +1772,16 @@ Streaming::RtxFgPlan OverlayWidget::frameGenerationPlan() const {
 	const auto screen = _window->screen();
 	const auto hz = screen ? int(screen->refreshRate() + 0.5) : 0;
 	clock.refreshMs = (hz >= 24) ? ((1000 + (hz / 2)) / hz) : 0;
+	if (clock.supported && !clock.blocked && clock.playing
+		&& Streaming::RtxFgViewerQualifies(
+			clock.fullscreen,
+			clock.windowWidth,
+			clock.windowHeight)) {
+		anchors = _streamed->instance.interpolationAnchors();
+	}
 	clock.now = crl::now();
+	clock.generationMs = int(_lastGenerationMs);
 	clock.waitingSince = _fgWaitSince;
-	const auto anchors = _streamed->instance.interpolationAnchors();
 	clock.pair = anchors.valid;
 	if (anchors.valid) {
 		clock.alpha = anchors.alpha;
@@ -1765,21 +1804,24 @@ Streaming::RtxFgPlan OverlayWidget::frameGenerationPlan() const {
 
 void OverlayWidget::scheduleFrameGeneration() {
 	_frameGenerationTimer.cancel();
-	if (!_streamed || !videoShown()) {
+	if (!videoShown()
+		|| !_streamed->instance.player().ready()
+		|| !Streaming::RtxVideoFrameGenerationEnabled()) {
 		_fgWaitSince = 0;
 		return;
 	}
-	const auto anchors = _streamed->instance.interpolationAnchors();
-	if (anchors.valid) {
-		_fgWaitSince = 0;
-	} else if (!_fgWaitSince) {
+	if (!_fgWaitSince) {
 		_fgWaitSince = crl::now();
 	}
-	const auto plan = frameGenerationPlan();
+	auto anchors = Streaming::InterpolationAnchors();
+	const auto plan = frameGenerationPlan(anchors);
+	if (anchors.valid) {
+		_fgWaitSince = 0;
+	}
 	const auto now = crl::now();
-	if (plan.nextWake > now) {
+	if (plan.nextWake > 0 && (!anchors.valid || now < anchors.nextDisplay)) {
 		const auto delay = Streaming::NextEnhancementWakeMs(
-			int(plan.nextWake - now),
+			std::max(1, int(plan.nextWake - now)),
 			int(_lastEnhanceMs));
 		if (delay > 0) {
 			_frameGenerationTimer.callOnce(delay);
@@ -1854,6 +1896,9 @@ void OverlayWidget::clearStreaming(bool savePosition) {
 	}
 	_fullScreenVideo = false;
 	_streamed = nullptr;
+	Streaming::RtxFrameGenerationNoteClip(0);
+	_lastGenerationMs = 0;
+	_fgSourcePending = false;
 	_fgWaitSince = 0;
 	_frameGenerationTimer.cancel();
 	Streaming::RtxDlssNrNoteNewClip();
@@ -3157,7 +3202,17 @@ void OverlayWidget::resizeContentByScreenSize() {
 	}
 	const auto usew = _fullScreenVideo ? width() : availableWidth;
 	const auto useh = _fullScreenVideo ? _maxUsedHeight : _availableHeight;
-	if ((_width > usew) || (_height > useh) || _fullScreenVideo) {
+	if (videoShown() && _streamed->controls) {
+		const auto source = videoSize();
+		const auto display = Streaming::ViewerDisplaySize(
+			{ source.width(), source.height() },
+			{ usew, useh },
+			widget()->devicePixelRatioF(),
+			_fullScreenVideo ? 0. : _videoScale);
+		_w = display.width;
+		_h = display.height;
+		_zoom = (_fullScreenVideo || !_videoScale) ? kZoomToScreenLevel : 0;
+	} else if ((_width > usew) || (_height > useh) || _fullScreenVideo) {
 		const auto use = _fullScreenVideo ? _zoomToScreen : _zoomToDefault;
 		_zoom = kZoomToScreenLevel;
 		if (use >= 0) {
@@ -3261,6 +3316,12 @@ bool OverlayWidget::radialAnimationCallback(crl::time now) {
 }
 
 void OverlayWidget::zoomIn(std::optional<QPoint> anchor) {
+	if (videoShown() && _streamed->controls) {
+		if (!_fullScreenVideo) {
+			playbackControlsDisplay(VideoDisplayAction::Larger);
+		}
+		return;
+	}
 	auto newZoom = _zoom;
 	const auto full = _fullScreenVideo ? _zoomToScreen : _zoomToDefault;
 	if (newZoom == kZoomToScreenLevel) {
@@ -3278,6 +3339,12 @@ void OverlayWidget::zoomIn(std::optional<QPoint> anchor) {
 }
 
 void OverlayWidget::zoomOut(std::optional<QPoint> anchor) {
+	if (videoShown() && _streamed->controls) {
+		if (!_fullScreenVideo) {
+			playbackControlsDisplay(VideoDisplayAction::Smaller);
+		}
+		return;
+	}
 	auto newZoom = _zoom;
 	const auto full = _fullScreenVideo ? _zoomToScreen : _zoomToDefault;
 	if (newZoom == kZoomToScreenLevel) {
@@ -3295,6 +3362,14 @@ void OverlayWidget::zoomOut(std::optional<QPoint> anchor) {
 }
 
 void OverlayWidget::zoomReset() {
+	if (videoShown() && _streamed->controls) {
+		if (!_fullScreenVideo) {
+			playbackControlsDisplay(_videoScale == 1.
+				? VideoDisplayAction::Fit
+				: VideoDisplayAction::Original);
+		}
+		return;
+	}
 	if (_stories || _fullScreenVideo) {
 		return;
 	}
@@ -3381,6 +3456,7 @@ void OverlayWidget::assignMediaPointer(DocumentData *document) {
 	_photoMedia = nullptr;
 	_videoStream = nullptr;
 	if (_document != document) {
+		_videoScale = 1.;
 		_streamedQualityChangeFrame = QImage();
 		_streamedQualityChangeFinished = false;
 		if ((_document = document)) {
@@ -5707,10 +5783,13 @@ void OverlayWidget::handleStreamingUpdate(Streaming::Update &&update) {
 	}, [&](PreloadedVideo) {
 		updatePlaybackState();
 	}, [&](UpdateVideo update) {
+		_streamed->fgHold = {};
 		updateContentRect();
 		Core::App().updateNonIdle();
 		updatePlaybackState();
 		_streamedPosition = update.position;
+		_fgSourcePending = true;
+		_fgWaitSince = 0;
 		scheduleFrameGeneration();
 	}, [&](PreloadedAudio) {
 		updatePlaybackState();
@@ -5957,6 +6036,7 @@ void OverlayWidget::playbackPauseResume() {
 		playbackPauseMusic();
 		scheduleFrameGeneration();
 	} else {
+		_streamed->fgHold = {};
 		_streamed->instance.pause();
 		updatePlaybackState();
 		scheduleFrameGeneration();
@@ -6013,6 +6093,7 @@ void OverlayWidget::restartAtSeekPosition(crl::time position) {
 
 	// videoStart already reports the position of a new document
 	const auto reportSeek = _smtcSink && (_smtcDocument == _document);
+	_streamed->fgHold = {};
 	Streaming::RtxDlssNrNoteDiscontinuity();
 	if (videoShown()) {
 		_streamed->instance.saveFrameToCover();
@@ -6172,6 +6253,31 @@ std::vector<VideoQuality> OverlayWidget::playbackControlsQualities() {
 	return result;
 }
 
+void OverlayWidget::playbackControlsDisplay(VideoDisplayAction action) {
+	if (!videoShown() || !_streamed->controls || _stories) {
+		return;
+	}
+	if (_fullScreenVideo) {
+		playbackToggleFullScreen();
+	}
+	const auto source = videoSize();
+	const auto current = std::max(1, _w) * widget()->devicePixelRatioF()
+		/ std::max(1, source.width());
+	switch (action) {
+	case VideoDisplayAction::Original: _videoScale = 1.; break;
+	case VideoDisplayAction::Qhd: _videoScale = -1.; break;
+	case VideoDisplayAction::Fit: _videoScale = 0.; break;
+	case VideoDisplayAction::Smaller:
+		_videoScale = current / 1.25;
+		break;
+	case VideoDisplayAction::Larger:
+		_videoScale = current * 1.25;
+		break;
+	}
+	resizeContentByScreenSize();
+	update();
+}
+
 VideoQuality OverlayWidget::playbackControlsCurrentQuality() {
 	if (!_chosenQuality) {
 		return _quality;
@@ -6234,6 +6340,7 @@ void OverlayWidget::applyVideoQuality(VideoQuality value) {
 void OverlayWidget::restoreReplacedStreaming(bool wasFullScreen) {
 	if (_fullScreenVideo != wasFullScreen) {
 		_fullScreenVideo = wasFullScreen;
+		resizeContentByScreenSize();
 		if (_streamed->controls) {
 			_streamed->controls->setInFullScreen(_fullScreenVideo);
 		}
@@ -6421,6 +6528,7 @@ void OverlayWidget::storiesTogglePaused(bool paused) {
 			playbackPauseMusic();
 		}
 	} else if (paused) {
+		_streamed->fgHold = {};
 		_streamed->instance.pause();
 		updatePlaybackState();
 	}
@@ -6470,9 +6578,13 @@ void OverlayWidget::playbackToggleFullScreen() {
 	}
 	resizeCenteredControls();
 	recountSkipTop();
-	setZoomLevel(
-		_fullScreenVideo ? kZoomToScreenLevel : _fullScreenZoomCache,
-		true);
+	if (_streamed->controls) {
+		resizeContentByScreenSize();
+	} else {
+		setZoomLevel(
+			_fullScreenVideo ? kZoomToScreenLevel : _fullScreenZoomCache,
+			true);
+	}
 	if (_streamed->controls) {
 		if (!_fullScreenVideo) {
 			_streamed->controls->showAnimated();
@@ -6492,6 +6604,7 @@ void OverlayWidget::playbackPauseOnCall() {
 		return;
 	}
 	_streamed->resumeOnCallEnd = true;
+	_streamed->fgHold = {};
 	_streamed->instance.pause();
 	updatePlaybackState();
 }
@@ -6915,6 +7028,7 @@ void OverlayWidget::paint(not_null<Renderer*> renderer) {
 	if (contentShown()) {
 		if (videoShown()) {
 			renderer->paintTransformedVideoFrame(contentGeometry());
+			_fgSourcePending = false;
 			if (_streamed->instance.player().ready()) {
 				_streamed->instance.markFrameShown();
 				if (_stories) {
@@ -8088,9 +8202,9 @@ bool OverlayWidget::handleNativeGesture(not_null<QNativeGestureEvent*> e) {
 		return false;
 	}
 	const auto stepZoom = [&](auto &&zoom) {
-		const auto before = _zoom;
+		const auto before = QSize(_w, _h);
 		zoom();
-		if (_zoom != before) {
+		if (QSize(_w, _h) != before) {
 			_zoomAtLimit = false;
 		} else if (!_zoomAtLimit) {
 			_zoomAtLimit = true;

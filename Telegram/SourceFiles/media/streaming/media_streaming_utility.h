@@ -67,6 +67,7 @@ struct Stream {
 	not_null<AVFrame*> frame,
 	QSize resize,
 	QImage storage);
+[[nodiscard]] bool ConfigureVideoColor(SwsContext *scale, VideoColor color);
 [[nodiscard]] FrameYUV ExtractYUV(Stream &stream, AVFrame *frame);
 
 struct ExpandDecision {

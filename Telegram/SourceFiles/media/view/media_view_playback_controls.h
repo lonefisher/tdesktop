@@ -53,6 +53,7 @@ public:
 			-> VideoQuality = 0;
 		virtual void playbackControlsQualityChanged(
 			Media::VideoQuality quality) = 0;
+		virtual void playbackControlsDisplay(VideoDisplayAction action) = 0;
 		virtual void playbackControlsToFullScreen() = 0;
 		virtual void playbackControlsFromFullScreen() = 0;
 		virtual void playbackControlsToPictureInPicture() = 0;

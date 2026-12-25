@@ -86,6 +86,17 @@ struct RtxNrRequest {
 
 };
 
+struct RtxNrCacheKey {
+	std::uint64_t epoch = 0;
+	int index = -1;
+	std::int64_t imageKey = 0;
+	const void *luma = nullptr;
+	int width = 0;
+	int height = 0;
+
+	bool operator==(const RtxNrCacheKey &) const = default;
+};
+
 struct RtxNrClock {
 	std::uint64_t epoch = 1;
 	std::uint64_t applied = 0;
