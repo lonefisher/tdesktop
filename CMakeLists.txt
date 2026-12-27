@@ -19,6 +19,11 @@ endif()
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/Telegram/build/version" fishgram_version_line REGEX "^AppVersion ")
 string(REGEX REPLACE "^AppVersion[ \t]+" "" fishgram_base_version "${fishgram_version_line}")
 add_compile_definitions(FISHGRAM_REVISION=${FISHGRAM_REVISION} FISHGRAM_BASE_VERSION=${fishgram_base_version})
+
+option(FISHGRAM_BETA_IDENTITY "Distinct Windows shell identity for the FishGram BETA package. Beta packaging passes -DFISHGRAM_BETA_IDENTITY=ON." OFF)
+if (FISHGRAM_BETA_IDENTITY)
+    add_compile_definitions(FISHGRAM_BETA_IDENTITY)
+endif()
 string(REPLACE "." "," fishgram_resource_numeric "${desktop_app_version_string}")
 configure_file(Telegram/Resources/fishgram/version.h.in
     "${CMAKE_CURRENT_BINARY_DIR}/fishgram_resource_version.h" @ONLY)

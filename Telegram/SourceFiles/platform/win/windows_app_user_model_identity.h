@@ -15,7 +15,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace Platform::WindowsAppIdentity {
 
+#ifdef FISHGRAM_BETA_IDENTITY
+inline constexpr auto kProductName = std::wstring_view(L"FishGramBeta");
+inline constexpr auto kBetaUrlShortAppName = std::wstring_view(L"fishgrambeta");
+inline constexpr auto kBetaUrlLongAppName = std::wstring_view(L"FishGramBeta");
+inline constexpr auto kBetaUrlDisplayAppName = std::wstring_view(L"FishGram BETA");
+#else // FISHGRAM_BETA_IDENTITY
 inline constexpr auto kProductName = std::wstring_view(L"FishGram");
+#endif // FISHGRAM_BETA_IDENTITY
 
 [[nodiscard]] inline std::wstring AppUserModelIdBase() {
 	return std::wstring(kProductName) + L".Desktop";
