@@ -5644,18 +5644,8 @@ void InnerWidget::mergeRestrictedSearchPositions(
 			continue;
 		}
 		const auto history = item->history();
-		_searchResults.push_back(std::make_unique<FakeRow>(
-			Key(),
-			item,
-			[=] {
-				const auto it = ranges::find(
-					_searchResults,
-					item,
-					[](const auto &row) { return row->item().get(); });
-				if (it != _searchResults.end()) {
-					repaintSearchResult(int(it - _searchResults.begin()));
-				}
-			}));
+		// Restricted previews and pages both merge into _searchResults.
+		appendSearchResult(Key(), item, false);
 		trackResultsHistory(history);
 		if (uniquePeers && !history->unreadCountKnown()) {
 			history->owner().histories().requestDialogEntry(history);
@@ -5692,6 +5682,19 @@ bool InnerWidget::hasHistoryInResults(not_null<History*> history) const {
 	return false;
 }
 
+void InnerWidget::appendSearchResult(
+		Key key,
+		not_null<HistoryItem*> item,
+		bool preview) {
+	auto &results = preview ? _previewResults : _searchResults;
+	const auto shared = std::make_shared<FakeRow*>(nullptr);
+	auto row = std::make_unique<FakeRow>(key, item, [this, shared, preview] {
+		repaintSearchResult(*shared, preview);
+	});
+	*shared = row.get();
+	results.push_back(std::move(row));
+}
+
 void InnerWidget::searchReceived(
 		std::vector<not_null<HistoryItem*>> messages,
 		HistoryItem *inject,
@@ -5719,29 +5722,20 @@ void InnerWidget::searchReceived(
 		: (!_openedForum || _searchState.inChat.topic())
 		? _searchState.inChat
 		: Key(_openedForum->history());
-	const auto append = [&](not_null<HistoryItem*> item, bool preview) {
-		auto &results = preview ? _previewResults : _searchResults;
-		const auto shared = std::make_shared<FakeRow*>(nullptr);
-		auto row = std::make_unique<FakeRow>(key, item, [=] {
-			repaintSearchResult(*shared, preview);
-		});
-		*shared = row.get();
-		results.push_back(std::move(row));
-	};
 	if (inject
 		&& (globalSearch
 			|| !_searchState.inChat
 			|| inject->history() == _searchState.inChat.history())) {
 		Assert(_searchResults.empty());
 		Assert(!toPreview);
-		append(inject, false);
+		appendSearchResult(key, inject, false);
 		trackResultsHistory(inject->history());
 		++fullCount;
 	}
 	for (const auto &item : messages) {
 		const auto history = item->history();
 		if (toPreview || !uniquePeers || !hasHistoryInResults(history)) {
-			append(item, toPreview);
+			appendSearchResult(key, item, toPreview);
 			trackResultsHistory(history);
 			if (!toPreview && uniquePeers && !history->unreadCountKnown()) {
 				history->owner().histories().requestDialogEntry(history);
