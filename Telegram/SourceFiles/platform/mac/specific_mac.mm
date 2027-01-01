@@ -23,6 +23,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/platform/mac/base_utilities_mac.h"
 #include "base/platform/base_platform_info.h"
 #include "platform/mac/wallet_protection_mac.h"
+#include "ui/platform/ui_platform_utility.h"
 
 #include <QtCore/QDirIterator>
 #include <QtGui/QDesktopServices>
@@ -36,12 +37,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <sys/xattr.h>
 #include <unistd.h>
 
+#include <Carbon/Carbon.h>
 #include <Cocoa/Cocoa.h>
 #include <CoreFoundation/CFURL.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/hidsystem/ev_keymap.h>
 #include <mach-o/dyld.h>
 #include <AVFoundation/AVFoundation.h>
+#include <QuartzCore/QuartzCore.h>
 
 namespace {
 
@@ -220,12 +223,17 @@ using SecTranslocateCreateOriginalPathForURLFn = CFURLRef(*)(
 	return (left < 0) && (errno == ENOATTR);
 }
 
-[[nodiscard]] bool RelaunchUntranslocated(const QString &bundle) {
-	NSDictionary *conf = @{
-		NSWorkspaceLaunchConfigurationArguments: @[
-			[NSString stringWithUTF8String:Platform::kUntranslocatedArgument]
-		],
-	};
+[[nodiscard]] bool RelaunchUntranslocated(
+		const QString &bundle,
+		const Core::Cli::Activation &activation) {
+	const auto arguments = Core::Cli::UntranslocatedArguments(
+		Core::Launcher::Instance().launchRequest(),
+		activation);
+	const auto args = [NSMutableArray array];
+	for (const auto &argument : arguments) {
+		[args addObject:Platform::Q2NSString(argument)];
+	}
+	NSDictionary *conf = @{ NSWorkspaceLaunchConfigurationArguments: args };
 	NSError *error = nil;
 	const auto launched = [[NSWorkspace sharedWorkspace]
 		launchApplicationAtURL:[NSURL fileURLWithPath:Platform::Q2NSString(bundle)]
@@ -281,7 +289,7 @@ void finish() {
 // already assessed and allowed this launch), and the original can be
 // relaunched in place. Anything else is a hard stop: moving the parent
 // folder does not help and the user has to reinstall.
-bool CheckAppTranslocation() {
+bool CheckAppTranslocation(const Core::Cli::Activation &activation) {
 #ifdef OS_MAC_STORE
 	// Installed by the App Store: never quarantined, never translocated,
 	// and the private SecTranslocate symbols must not appear in a store
@@ -302,8 +310,8 @@ bool CheckAppTranslocation() {
 		).arg(bundle
 		).arg(state.original));
 
-	const auto relaunched = Core::Launcher::Instance().arguments().contains(
-		QString::fromLatin1(kUntranslocatedArgument));
+	const auto relaunched = Core::Launcher::Instance().launchRequest()
+		.options.untranslocated;
 	const auto portable = !state.original.isEmpty()
 		&& QFileInfo(state.original + u"/Contents/Info.plist"_q).isFile()
 		&& QDir(QFileInfo(state.original).path()
@@ -311,7 +319,7 @@ bool CheckAppTranslocation() {
 	if (!relaunched
 		&& portable
 		&& RemoveQuarantineRecursively(state.original)
-		&& RelaunchUntranslocated(state.original)) {
+		&& RelaunchUntranslocated(state.original, activation)) {
 		LOG(("Translocation Info: relaunched from '%1'."
 			).arg(state.original));
 		return false;
@@ -415,6 +423,7 @@ void RequestPermission(PermissionType type, Fn<void(PermissionStatus)> resultCal
 					resultCallback(granted ? PermissionStatus::Granted : PermissionStatus::Denied);
 				});
 			}];
+			return;
 		}
 		break;
 	}
@@ -527,10 +536,28 @@ void SetWindowScreenshotProtection(not_null<QWidget*> window, bool enabled) {
 	// Do not read sharingType back to check this: once it has been set to
 	// NSWindowSharingNone the getter keeps returning that on macOS 26 even
 	// after the window is capturable again. The assignment itself works in
-	// both directions and takes effect immediately.
+	// both directions.
 	nsWindow.sharingType = enabled
 		? NSWindowSharingNone
 		: NSWindowSharingReadOnly;
+}
+
+void FlushWindowScreenshotProtection() {
+	[CATransaction flush];
+}
+
+void AttachChildWindow(not_null<QWidget*> child, not_null<QWidget*> owner) {
+	const auto childView = reinterpret_cast<NSView*>(child->internalWinId());
+	const auto ownerView = reinterpret_cast<NSView*>(owner->internalWinId());
+	NSWindow *childWindow = [childView window];
+	NSWindow *ownerWindow = [ownerView window];
+	if (!childWindow || !ownerWindow) {
+		return;
+	}
+	Ui::Platform::KeepOnCurrentSpace(child);
+	if ([childWindow parentWindow] != ownerWindow) {
+		[ownerWindow addChildWindow:childWindow ordered:NSWindowAbove];
+	}
 }
 
 void LaunchMaps(const Data::LocationPoint &point, Fn<void()> fail) {
@@ -558,6 +585,63 @@ QString LocalizedCurrencyName(
 			Q2NSString(currency)];
 		return name ? NS2QString(name) : QString();
 	}
+}
+
+CoreCounts CountCores() {
+	const auto read = [](const char *name) {
+		auto value = int32();
+		auto length = sizeof(value);
+		return (!sysctlbyname(name, &value, &length, nullptr, 0)
+			&& length == sizeof(value))
+			? std::max(int(value), 0)
+			: 0;
+	};
+	const auto physical = read("hw.physicalcpu");
+	if (const auto result = read("hw.perflevel0.physicalcpu")) {
+		return { .physical = physical, .performance = result };
+	}
+#ifdef Q_PROCESSOR_ARM
+	return { .physical = physical };
+#else // Q_PROCESSOR_ARM
+	return {
+		.physical = physical,
+		.performance = read("sysctl.proc_translated") ? 0 : physical,
+	};
+#endif // !Q_PROCESSOR_ARM
+}
+
+std::vector<QString> KeyboardLanguages() {
+	auto result = std::vector<QString>();
+	const auto add = [&](TISInputSourceRef source) {
+		NSArray *languages = (NSArray*)TISGetInputSourceProperty(
+			source,
+			kTISPropertyInputSourceLanguages);
+		NSString *language = languages.firstObject;
+		if (language.length) {
+			result.push_back(NS2QString(language));
+		}
+	};
+	@autoreleasepool {
+		if (const auto current = TISCopyCurrentKeyboardInputSource()) {
+			const auto currentGuard = gsl::finally([&] {
+				CFRelease(current);
+			});
+			add(current);
+		}
+		NSDictionary *filter = @{
+			(NSString*)kTISPropertyInputSourceCategory:
+				(NSString*)kTISCategoryKeyboardInputSource,
+			(NSString*)kTISPropertyInputSourceIsSelectCapable:
+				(id)kCFBooleanTrue,
+		};
+		NSArray *list = [(NSArray*)TISCreateInputSourceList(
+			(CFDictionaryRef)filter,
+			false) autorelease];
+		for (NSObject *source in list) {
+			add((TISInputSourceRef)source);
+		}
+	}
+	return result;
 }
 
 } // namespace Platform

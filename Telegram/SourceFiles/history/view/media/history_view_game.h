@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "history/view/media/history_view_media.h"
 
+class QPainter;
 class ReplyMarkupClickHandler;
 
 namespace Ui {
@@ -26,7 +27,7 @@ public:
 
 	void refreshParentId(not_null<HistoryItem*> realParent) override;
 
-	void draw(Painter &p, const PaintContext &context) const override;
+	void draw(QPainter &p, const PaintContext &context) const override;
 	TextState textState(QPoint point, StateRequest request) const override;
 
 	[[nodiscard]] TextSelection adjustSelection(
@@ -112,6 +113,7 @@ private:
 	int _gameTagWidth = 0;
 	int _descriptionLines = 0;
 	int _titleLines = 0;
+	bool _descriptionFromData = false;
 
 	Ui::Text::String _title;
 	Ui::Text::String _description;

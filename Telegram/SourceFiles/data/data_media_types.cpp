@@ -18,8 +18,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/application.h"
 #include "core/click_handler_types.h" // ClickHandlerContext
 #include "data/components/credits.h"
-#include "data/data_auto_download.h"
-#include "data/data_channel.h"
 #include "data/data_document.h"
 #include "data/data_document_media.h"
 #include "data/data_file_origin.h"
@@ -66,7 +64,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_location_manager.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
-#include "main/main_session_settings.h"
 #include "storage/file_upload.h"
 #include "storage/localstorage.h"
 #include "storage/storage_shared_media.h"
@@ -315,6 +312,26 @@ template <typename MediaType>
 		CountCacheKey(data, radius, spoiler),
 		&ItemPreviewImage::cacheKey);
 	return (i != end(*existing)) ? *i : ItemPreviewImage();
+}
+
+[[nodiscard]] Image *ReplyPreviewFor(
+		not_null<const Media*> media,
+		DocumentData *document,
+		PhotoData *photo) {
+	const auto item = media->parent();
+	const auto context = item->history()->peer;
+	const auto spoiler = media->hasSpoilerForPreview();
+	if (document) {
+		const auto skipCover = (item->media() != media.get());
+		return document->getReplyPreview(
+			item->fullId(),
+			context,
+			spoiler,
+			skipCover);
+	}
+	return photo
+		? photo->getReplyPreview(item->fullId(), context, spoiler)
+		: nullptr;
 }
 
 bool UpdateExtendedMedia(
@@ -812,6 +829,9 @@ ItemPreview Media::toGroupPreview(
 	auto counts = AlbumCounts();
 	auto manyCaptions = false;
 	for (const auto &item : items) {
+		if (!item->computeUnavailableReason().isEmpty()) {
+			continue;
+		}
 		if (const auto media = item->media()) {
 			if (media->photo()) {
 				counts.photos++;
@@ -928,7 +948,7 @@ bool MediaPhoto::hasReplyPreview() const {
 }
 
 Image *MediaPhoto::replyPreview() const {
-	return _photo->getReplyPreview(parent());
+	return ReplyPreviewFor(this, nullptr, _photo);
 }
 
 bool MediaPhoto::replyPreviewLoaded() const {
@@ -1199,7 +1219,7 @@ bool MediaFile::hasReplyPreview() const {
 }
 
 Image *MediaFile::replyPreview() const {
-	return _document->getReplyPreview(parent());
+	return ReplyPreviewFor(this, _document, nullptr);
 }
 
 bool MediaFile::replyPreviewLoaded() const {
@@ -1216,6 +1236,16 @@ ItemPreview MediaFile::toPreview(ToPreviewOptions options) const {
 	}
 	if (_document->sticker()) {
 		return Media::toPreview(options);
+	}
+	const auto saved = (options.hideCaption || options.ignoreMessageText)
+		? nullptr
+		: item->Get<HistoryMessageTranscription>();
+	if (saved) {
+		return {
+			.text = Ui::Text::IconEmoji(
+				&st::dialogsMiniVoiceIcon
+			).append(st::wrap_rtl(saved->text)),
+		};
 	}
 	auto images = std::vector<ItemPreviewImage>();
 	auto context = std::any();
@@ -1328,6 +1358,13 @@ TextWithEntities MediaFile::notificationText() const {
 			: tr::lng_in_dlg_sticker_emoji(tr::now, lt_emoji, _emoji);
 		return Ui::Text::Colorized(text);
 	}
+	if (const auto saved = parent()->Get<HistoryMessageTranscription>()) {
+		return tr::marked()
+			.append(QChar(0xD83C))
+			.append(QChar(0xDFA4))
+			.append(QChar(' '))
+			.append(saved->text);
+	}
 	const auto type = [&] {
 		if (_document->isVideoMessage()) {
 			const auto media = parent()->media();
@@ -1383,6 +1420,9 @@ QString MediaFile::pinnedTextSubstring() const {
 }
 
 TextForMimeData MediaFile::clipboardText() const {
+	if (const auto saved = parent()->Get<HistoryMessageTranscription>()) {
+		return TextForMimeData::Simple(saved->text);
+	}
 	auto caption = parent()->clipboardText();
 
 	if (_document->isVoiceMessage() || _document->isVideoMessage()) {
@@ -1475,11 +1515,12 @@ bool MediaFile::updateSentMedia(const MTPMessageMedia &media) {
 		return false;
 	}
 	const auto owner = &parent()->history()->owner();
+	const auto previousType = _document->type;
 	owner->documentConvert(_document, *content);
 	if (const auto cover = _videoCover ? data.vvideo_cover() : nullptr) {
 		owner->photoConvert(_videoCover, *cover);
 	}
-	return true;
+	return _document->type == previousType;
 }
 
 std::unique_ptr<HistoryView::Media> MediaFile::createView(
@@ -1497,10 +1538,12 @@ std::unique_ptr<HistoryView::Media> MediaFile::createView(
 	} else if (_document->isVideoMessage()) {
 		const auto &entry = _document->session().api().transcribes().entry(
 			parent());
-		if (!entry.requestId
-			&& entry.shown
-			&& entry.roundview
-			&& !entry.pending) {
+		if (parent()->Has<HistoryMessageTranscription>()
+			|| (!entry.requestId
+				&& entry.shown
+				&& entry.roundview
+				&& !entry.pending
+				&& !entry.saved)) {
 			return std::make_unique<HistoryView::Document>(
 				message,
 				realParent,
@@ -1553,12 +1596,34 @@ SharedContact::VcardItems SharedContact::ParseVcard(const QString &data) {
 
 	using Type = SharedContact::VcardItemType;
 	auto items = SharedContact::VcardItems();
-	for (const auto &item : data.split('\n')) {
-		const auto parts = item.split(':');
-		if (parts.size() == 2) {
-			const auto &type = parts.front();
+	auto lines = QStringList();
+	auto quotedPrintable = false;
+	for (auto line : data.split('\n')) {
+		if (line.endsWith('\r')) {
+			line.chop(1);
+		}
+		const auto folded = line.startsWith(' ')
+			|| line.startsWith('\t');
+		if (quotedPrintable && lines.back().endsWith('=')) {
+			lines.back().chop(1);
+			lines.back() += folded ? line.mid(1) : line;
+		} else if (!lines.isEmpty() && folded) {
+			lines.back() += line.mid(1);
+		} else {
+			quotedPrintable = line.section(':', 0, 0).contains(
+				"ENCODING=QUOTED-PRINTABLE",
+				Qt::CaseInsensitive);
+			lines.push_back(line);
+		}
+	}
+	for (const auto &item : lines) {
+		const auto separator = item.indexOf(':');
+		if (separator > 0) {
+			const auto type = item.left(separator).toUpper();
 			const auto attributes = type.split(';', Qt::SkipEmptyParts);
-
+			const auto property = type.section(';', 0, 0)
+				.section('.', -1);
+			const auto raw = item.mid(separator + 1);
 			const auto c = Qt::CaseInsensitive;
 			auto isQuotedPrintable = false;
 			for (const auto &attribute : attributes) {
@@ -1573,11 +1638,38 @@ SharedContact::VcardItems SharedContact::ParseVcard(const QString &data) {
 				}
 			}
 
-			const auto &value = isQuotedPrintable
-				? decode(parts[1].toUtf8())
-				: parts[1];
+			const auto decoded = isQuotedPrintable
+				? decode(raw.toUtf8())
+				: raw;
+			const auto structured = (property == "N")
+				|| (property == "ORG")
+				|| (property == "ADR");
+			auto value = QString();
+			for (auto i = 0; i < decoded.size(); ++i) {
+				const auto ch = decoded[i];
+				if (ch == '\\' && i + 1 < decoded.size()) {
+					const auto escaped = decoded[++i];
+					value += (escaped.toLower() == 'n')
+						? QChar('\n')
+						: escaped;
+				} else if (structured && ch == ';') {
+					if (!value.isEmpty()
+						&& !value.endsWith(' ')) {
+						value += ' ';
+					}
+				} else {
+					value += ch;
+				}
+			}
+			value = value.trimmed();
+			if (value.isEmpty()) {
+				continue;
+			}
 
-			if (type.startsWith("TEL")) {
+			const auto add = [&](Type type) {
+				items.push_back({ type, value });
+			};
+			if (property == "TEL") {
 				const auto telType = type.contains("PREF")
 					? Type::PhoneMain
 					: type.contains("HOME")
@@ -1590,25 +1682,31 @@ SharedContact::VcardItems SharedContact::ParseVcard(const QString &data) {
 					: type.contains("OTHER")
 					? Type::PhoneOther
 					: Type::Phone;
-				items[telType] = value;
-			} else if (type.startsWith("EMAIL")) {
-				items[Type::Email] = value;
-			} else if (type.startsWith("URL")) {
-				items[Type::Url] = value;
-			} else if (type.startsWith("NOTE")) {
-				items[Type::Note] = value;
-			} else if (type.startsWith("ORG")) {
-				items[Type::Organization] = base::duplicate(value)
-					.replace(';', ' ')
-					.trimmed();
-			} else if (type.startsWith("ADR")) {
-				items[Type::Address] = value;
-			} else if (type.startsWith("BDAY")) {
-				items[Type::Birthday] = value;
-			} else if (type.startsWith("N")) {
-				items[Type::Name] = base::duplicate(value)
-					.replace(';', ' ')
-					.trimmed();
+				add(telType);
+			} else if (property == "EMAIL") {
+				add(Type::Email);
+			} else if (property == "URL") {
+				add(Type::Url);
+			} else if (property == "NOTE") {
+				add(Type::Note);
+			} else if (property == "ORG") {
+				add(Type::Organization);
+			} else if (property == "ADR") {
+				add(Type::Address);
+			} else if (property == "BDAY") {
+				add(Type::Birthday);
+			} else if (property == "NICKNAME") {
+				add(Type::Nickname);
+			} else if (property == "TITLE") {
+				add(Type::JobTitle);
+			} else if (property == "ROLE") {
+				add(Type::Role);
+			} else if (property == "IMPP") {
+				add(Type::Messenger);
+			} else if (property == "X-SOCIALPROFILE") {
+				add(Type::Social);
+			} else if (property == "N") {
+				add(Type::Name);
 			}
 		}
 	}
@@ -1621,14 +1719,14 @@ MediaContact::MediaContact(
 	const QString &firstName,
 	const QString &lastName,
 	const QString &phoneNumber,
-	const SharedContact::VcardItems &vcardItems)
+	const QString &vcard)
 : Media(parent)
 , _contact(SharedContact{
 	.userId = userId,
 	.firstName = firstName,
 	.lastName = lastName,
 	.phoneNumber = phoneNumber,
-	.vcardItems = vcardItems,
+	.vcard = vcard,
 }) {
 	parent->history()->owner().registerContactItem(userId, parent);
 }
@@ -1646,7 +1744,7 @@ std::unique_ptr<Media> MediaContact::clone(not_null<HistoryItem*> parent) {
 		_contact.firstName,
 		_contact.lastName,
 		_contact.phoneNumber,
-		_contact.vcardItems);
+		_contact.vcard);
 }
 
 const SharedContact *MediaContact::sharedContact() const {
@@ -1654,15 +1752,26 @@ const SharedContact *MediaContact::sharedContact() const {
 }
 
 ItemPreview MediaContact::toPreview(ToPreviewOptions options) const {
+	const auto caption = (options.hideCaption
+		|| options.ignoreMessageText)
+		? tr::marked()
+		: Dialogs::Ui::DialogsPreviewText(options.translated
+			? parent()->translatedText()
+			: parent()->originalText());
+	const auto text = WithCaptionNotificationText(
+		tr::lng_in_dlg_contact(tr::now),
+		caption);
 	return {
 		.text = Ui::Text::Colorized(
 			Ui::Text::IconEmoji(&st::dialogsMiniContactIcon)
-		).append(notificationText()),
+		).append(text),
 	};
 }
 
 TextWithEntities MediaContact::notificationText() const {
-	return Ui::Text::Colorized(tr::lng_in_dlg_contact(tr::now));
+	return WithCaptionNotificationText(
+		tr::lng_in_dlg_contact(tr::now),
+		parent()->originalText());
 }
 
 QString MediaContact::pinnedTextSubstring() const {
@@ -1676,7 +1785,11 @@ TextForMimeData MediaContact::clipboardText() const {
 		+ langFullName(_contact.firstName, _contact.lastName)
 		+ '\n'
 		+ _contact.phoneNumber;
-	return TextForMimeData::Simple(text);
+	auto result = TextForMimeData::Simple(text);
+	if (auto caption = parent()->clipboardText(); !caption.empty()) {
+		result.append('\n').append(std::move(caption));
+	}
+	return result;
 }
 
 bool MediaContact::updateInlineResultMedia(const MTPMessageMedia &media) {
@@ -2001,12 +2114,7 @@ bool MediaWebPage::hasReplyPreview() const {
 }
 
 Image *MediaWebPage::replyPreview() const {
-	if (const auto document = MediaWebPage::document()) {
-		return document->getReplyPreview(parent());
-	} else if (const auto photo = MediaWebPage::photo()) {
-		return photo->getReplyPreview(parent());
-	}
-	return nullptr;
+	return ReplyPreviewFor(this, _page->document, _page->photo);
 }
 
 bool MediaWebPage::replyPreviewLoaded() const {
@@ -2133,12 +2241,7 @@ bool MediaGame::hasReplyPreview() const {
 }
 
 Image *MediaGame::replyPreview() const {
-	if (const auto document = _game->document) {
-		return document->getReplyPreview(parent());
-	} else if (const auto photo = _game->photo) {
-		return photo->getReplyPreview(parent());
-	}
-	return nullptr;
+	return ReplyPreviewFor(this, _game->document, _game->photo);
 }
 
 bool MediaGame::replyPreviewLoaded() const {
@@ -2253,10 +2356,7 @@ bool MediaInvoice::hasReplyPreview() const {
 }
 
 Image *MediaInvoice::replyPreview() const {
-	if (const auto photo = _invoice.photo) {
-		return photo->getReplyPreview(parent());
-	}
-	return nullptr;
+	return ReplyPreviewFor(this, nullptr, _invoice.photo);
 }
 
 bool MediaInvoice::replyPreviewLoaded() const {

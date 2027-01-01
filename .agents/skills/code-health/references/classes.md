@@ -55,6 +55,10 @@ compatibility paths, and the styles and language keys only that code used.
   reviewer searches platform files again. A platform-specific file is removed only when its platform's
   build can be run or the symbol is provably unreferenced by name in every
   source and generated input.
+- Any new `check` warning fails the proof, although the command exits 0. Fix
+  its cause within bounds, or drop the item and repeat the proof on the
+  retained batch. Nobody explains a warning away: when it looks wrong, drop
+  the item all the same and report the check as a follow-up.
 - Batch: up to twenty-five named candidates in one deletion task. Prefer
   one area; compatible small deletions may span explicitly listed atlas
   areas when they share a remaining build consumer and one independent
@@ -79,7 +83,7 @@ forward-declare, split heavy headers.
   rebase across the move short.
 - Review: the mechanical lane's single review.
 - Schedule: not while an in-progress task's `task.md` names the moved files,
-  nor when they changed on `origin/dev` in the last three days. Name the new
+  nor when they changed on `private/alpha` in the last three days. Name the new
   locations in the area map so `rebase` can follow them.
 
 ## Q2 — merge duplicates

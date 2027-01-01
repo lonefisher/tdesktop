@@ -13,7 +13,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/event_filter.h"
 #include "base/global_shortcuts.h"
 #include "base/timer_rpl.h"
-#include "base/unixtime.h"
 #include "boxes/share_box.h"
 #include "calls/group/calls_choose_join_as.h"
 #include "calls/group/calls_group_call.h"
@@ -31,7 +30,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_histories.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
-#include "history/view/history_view_schedule_box.h"
 #include "history/history.h"
 #include "history/history_item_helpers.h" // GetErrorForSending.
 #include "lang/lang_keys.h"
@@ -39,7 +37,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/sections/settings_calls.h"
 #include "settings/settings_common.h"
 #include "settings/settings_credits_graphics.h"
-#include "ui/text/text_utilities.h"
 #include "ui/toast/toast.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/checkbox.h"
@@ -168,7 +165,9 @@ object_ptr<ShareBox> ShareInviteLinkBox(
 		});
 	};
 	auto countMessagesCallback = [=](const TextWithTags &comment) {
-		return 1;
+		return CountSharedTextParts(
+			&peer->session(),
+			ShareLinkText(currentLink(), comment));
 	};
 	auto submitCallback = [=](
 			std::vector<not_null<Data::Thread*>> &&result,
@@ -194,22 +193,12 @@ object_ptr<ShareBox> ShareInviteLinkBox(
 		}
 
 		*sending = true;
-		const auto link = currentLink();
-		if (!comment.text.isEmpty()) {
-			comment.text = link + "\n" + comment.text;
-			const auto add = link.size() + 1;
-			for (auto &tag : comment.tags) {
-				tag.offset += add;
-			}
-		} else {
-			comment.text = link;
-		}
+		const auto text = ShareLinkText(currentLink(), std::move(comment));
 		auto &api = peer->session().api();
 		for (const auto &thread : result) {
 			auto message = Api::MessageToSend(
-				Api::SendAction(thread, options));
-			message.textWithTags = comment;
-			message.action.clearDraft = false;
+				Api::SendAction::FromOutsideChat(thread, options));
+			message.textWithTags = text;
 			api.sendMessage(std::move(message));
 		}
 		if (*box) {
@@ -731,6 +720,9 @@ void SettingsBox(
 				state->requestId = 0;
 				state->data.fire(std::move(data));
 			}).fail([=] {
+				if (!top) {
+					return;
+				}
 				state->requestId = 0;
 			}).send();
 		};
@@ -853,9 +845,20 @@ void SettingsBox(
 	}
 
 	if (!rtmp) {
+		call->stateValue(
+		) | rpl::filter(&GroupCall::IsEnding) | rpl::on_next([=] {
+			state->levelUpdateTimer.cancel();
+			state->micTester = nullptr;
+		}, box->lifetime());
+
 		box->setShowFinishedCallback([=] {
 			// Means we finished showing the box.
 			crl::on_main(box, [=] {
+				if (!weakCall
+					|| GroupCall::IsEnding(weakCall->state())
+					|| MicrophonePermissionUndecided()) {
+					return;
+				}
 				state->deviceId = std::make_unique<Webrtc::DeviceResolver>(
 					&Core::App().mediaDevices(),
 					Webrtc::DeviceType::Capture,

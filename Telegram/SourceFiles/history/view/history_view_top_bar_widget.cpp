@@ -33,6 +33,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_stories.h"
 #include "data/data_user.h"
 #include "dialogs/dialogs_main_list.h"
+#include "history/view/controls/history_view_agent_model.h"
 #include "history/view/history_view_send_action.h"
 #include "history/history.h"
 #include "info/profile/info_profile_values.h"
@@ -46,7 +47,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_media_prepare.h"
 #include "storage/storage_shared_media.h"
 #include "support/support_helper.h"
-#include "ui/boxes/confirm_box.h"
 #include "ui/boxes/report_box_graphics.h" // Ui::ReportReason
 #include "ui/controls/button_context_menu.h"
 #include "ui/controls/userpic_button.h"
@@ -218,8 +218,12 @@ TopBarWidget::TopBarWidget(
 		| UpdateFlag::EmojiStatus
 		| UpdateFlag::Name
 		| UpdateFlag::BarSettings
+		| UpdateFlag::SpamMark
 	) | rpl::on_next([=](const Data::PeerUpdate &update) {
-		if ((update.flags & (UpdateFlag::Name | UpdateFlag::BarSettings))
+		if ((update.flags
+				& (UpdateFlag::Name
+					| UpdateFlag::BarSettings
+					| UpdateFlag::SpamMark))
 			&& (update.peer == titleNamePeer())) {
 			TopBarWidget::update();
 		}
@@ -304,6 +308,17 @@ void TopBarWidget::connectingAnimationCallback() {
 
 void TopBarWidget::refreshLang() {
 	InvokeQueued(this, [this] { updateControlsGeometry(); });
+}
+
+bool TopBarWidget::startCall() {
+	if (!window()->isActiveWindow()
+		|| !_call->isVisible()
+		|| showSelectedActions()
+		|| _searchMode) {
+		return false;
+	}
+	call({});
+	return true;
 }
 
 void TopBarWidget::call(Calls::StartOutgoingCallArgs args) {
@@ -529,7 +544,7 @@ void TopBarWidget::paintEvent(QPaintEvent *e) {
 		return;
 	}
 	updateConnectingState();
-	Painter p(this);
+	auto p = QPainter(this);
 
 	const auto selectedButtonsTop = countSelectedButtonsTop(
 		_selectedShown.value(showSelectedActions() ? 1. : 0.));
@@ -545,7 +560,7 @@ void TopBarWidget::paintEvent(QPaintEvent *e) {
 	}
 }
 
-void TopBarWidget::paintTopBar(Painter &p) {
+void TopBarWidget::paintTopBar(QPainter &p) {
 	if (!_activeChat.key || _narrowRatio == 1.) {
 		return;
 	}
@@ -563,11 +578,12 @@ void TopBarWidget::paintTopBar(Painter &p) {
 		const auto text = _chooseForReportReason->optionText;
 		p.setPen(st::dialogsNameFg);
 		p.setFont(st::semiboldFont);
-		p.drawTextLeft(nameleft, nametop, width(), text);
+		Ui::DrawTextLeft(p, nameleft, nametop, width(), text);
 
 		p.setFont(st::dialogsTextFont);
 		p.setPen(st::historyStatusFg);
-		p.drawTextLeft(
+		Ui::DrawTextLeft(
+			p,
 			nameleft,
 			statustop,
 			width(),
@@ -601,7 +617,12 @@ void TopBarWidget::paintTopBar(Painter &p) {
 				st::historyStatusFgTyping,
 				now)) {
 			p.setPen(st::historyStatusFg);
-			p.drawTextLeft(nameleft, statustop, width(), _customTitleText);
+			Ui::DrawTextLeft(
+				p,
+				nameleft,
+				statustop,
+				width(),
+				_customTitleText);
 		}
 	} else if (folder
 		|| (peer
@@ -637,7 +658,8 @@ void TopBarWidget::paintTopBar(Painter &p) {
 			p.setOpacity(opacity);
 			p.setPen(st::dialogsNameFg);
 			p.setFont(st::historySavedFont);
-			p.drawTextLeft(
+			Ui::DrawTextLeft(
+				p,
 				nameleft,
 				(height() - st::historySavedFont->height) / 2,
 				width(),
@@ -647,7 +669,8 @@ void TopBarWidget::paintTopBar(Painter &p) {
 	} else if (_activeChat.section == Section::Replies) {
 		p.setPen(st::dialogsNameFg);
 		p.setFont(st::semiboldFont);
-		p.drawTextLeft(
+		Ui::DrawTextLeft(
+			p,
 			nameleft,
 			nametop,
 			width(),
@@ -686,6 +709,7 @@ void TopBarWidget::paintTopBar(Painter &p) {
 			nameleft += skip + st::dialogsChatTypeSkip;
 			namewidth -= skip + st::dialogsChatTypeSkip;
 		}
+		const auto history = _activeChat.key.history();
 		const auto badgeWidth = _titleBadge.drawGetWidth(p, {
 			.peer = namePeer,
 			.rectForName = QRect(
@@ -705,6 +729,9 @@ void TopBarWidget::paintTopBar(Painter &p) {
 			.bothVerifyAndStatus = true,
 			.paused = _controller->isGifPausedAtLeastFor(
 				Window::GifPauseReason::Any),
+			.spam = (history
+				&& (history->peer == namePeer)
+				&& namePeer->isSpamMarked()),
 		});
 		namewidth -= badgeWidth;
 
@@ -746,7 +773,7 @@ PeerData *TopBarWidget::titleNamePeer() const {
 }
 
 bool TopBarWidget::paintSendAction(
-		Painter &p,
+		QPainter &p,
 		int x,
 		int y,
 		int availableWidth,
@@ -778,7 +805,7 @@ bool TopBarWidget::paintSendAction(
 }
 
 bool TopBarWidget::paintConnectingState(
-		Painter &p,
+		QPainter &p,
 		int left,
 		int top,
 		int outerWidth) {
@@ -796,12 +823,17 @@ bool TopBarWidget::paintConnectingState(
 		+ st::topBarConnectingAnimation.size.width()
 		+ st::topBarConnectingSkip;
 	p.setPen(st::historyStatusFg);
-	p.drawTextLeft(left, top, outerWidth, tr::lng_status_connecting(tr::now));
+	Ui::DrawTextLeft(
+		p,
+		left,
+		top,
+		outerWidth,
+		tr::lng_status_connecting(tr::now));
 	return true;
 }
 
 void TopBarWidget::paintStatus(
-		Painter &p,
+		QPainter &p,
 		int left,
 		int top,
 		int availableWidth,
@@ -810,7 +842,7 @@ void TopBarWidget::paintStatus(
 	const auto section = _activeChat.section;
 	if (section == Section::Replies || section == Section::SavedSublist) {
 		p.setPen(st::historyStatusFg);
-		p.drawTextLeft(left, top, outerWidth, _customTitleText);
+		Ui::DrawTextLeft(p, left, top, outerWidth, _customTitleText);
 	} else {
 		p.setPen(_titlePeerTextOnline
 			? st::historyStatusFgActive
@@ -928,6 +960,12 @@ void TopBarWidget::setActiveChat(
 			) | rpl::on_next([=] {
 				updateControlsVisibility();
 				updateControlsGeometry();
+			}, _activeChatLifetime);
+
+			Controls::AgentChatStateValue(
+				peer
+			) | rpl::on_next([=] {
+				updateOnlineDisplay();
 			}, _activeChatLifetime);
 
 			if (const auto channel = peer->asChannel()) {
@@ -1378,7 +1416,7 @@ void TopBarWidget::updateControlsVisibility() {
 		auto empty = true;
 		const auto callback = [&](const Ui::Menu::MenuCallback::Args&) {
 			empty = false;
-			return (QAction*)nullptr;
+			return (Ui::Menu::ItemBase*)nullptr;
 		};
 		Window::FillDialogsEntryMenu(
 			_controller,
@@ -1931,10 +1969,14 @@ void TopBarWidget::updateOnlineDisplay() {
 	const auto now = base::unixtime::now();
 	bool titlePeerTextOnline = false;
 	if (const auto user = peer->asUser()) {
+		const auto agentStatus = Controls::AgentModelStatusText(
+			Controls::LookupAgentChatState(user).model);
 		if (session().supportMode()
 			&& !session().supportHelper().infoCurrent(user).text.empty()) {
 			text = QString::fromUtf8("\xe2\x9a\xa0\xef\xb8\x8f check info");
 			titlePeerTextOnline = false;
+		} else if (!agentStatus.isEmpty()) {
+			text = agentStatus;
 		} else {
 			text = Data::OnlineText(user, now);
 			titlePeerTextOnline = Data::OnlineTextActive(user, now);

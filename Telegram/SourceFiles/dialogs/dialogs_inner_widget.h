@@ -26,6 +26,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/rp_widget.h"
 #include "ui/userpic_view.h"
 
+class QPainter;
+
 namespace style {
 struct DialogRow;
 struct DialogRightButton;
@@ -86,7 +88,9 @@ namespace Dialogs {
 class Row;
 class FakeRow;
 class IndexedList;
+class ListViews;
 class SearchTags;
+class Selection;
 class SearchEmpty;
 class ChatSearchIn;
 class CommunityRequestableList;
@@ -207,6 +211,8 @@ public:
 		PeerId pressedSublistPeerId = {});
 	bool processKeyDispatch(QKeyEvent *e);
 
+	[[nodiscard]] int pinnedRowsBottom() const;
+	[[nodiscard]] bool hasCustomHeightRows(int top, int bottom) const;
 	void scrollToEntry(const RowDescriptor &entry);
 
 	[[nodiscard]] Data::Folder *shownFolder() const;
@@ -217,6 +223,7 @@ public:
 		return _st;
 	}
 	[[nodiscard]] bool hasFilteredResults() const;
+	[[nodiscard]] bool searchResultsDropped() const;
 
 	void searchRequested(bool loading);
 	void applySearchState(SearchState state);
@@ -257,7 +264,17 @@ public:
 
 	~InnerWidget();
 
+	void setupSelection(
+		not_null<Ui::RpWidget*> parent,
+		not_null<Ui::RpWidget*> header,
+		Fn<void()> modeChanged);
+	[[nodiscard]] bool selecting() const;
+	void clearChatSelection();
+	void forEachVisibleChat(Fn<void(History*)> callback) const;
+	bool toggleChatByKey(Qt::KeyboardModifiers modifiers);
+
 	void parentGeometryChanged();
+	void checkActivation();
 
 	bool processTouchEvent(not_null<QTouchEvent*> e);
 	[[nodiscard]] rpl::producer<> touchCancelRequests() const {
@@ -288,7 +305,12 @@ public:
 	int accessibilityChildColumnCount(int row) const override;
 	QAccessible::Role accessibilityChildSubItemRole() const override;
 	QString accessibilityChildSubItemName(int row, int column) const override;
-	QString accessibilityChildSubItemValue(int row, int column) const override;
+	QString accessibilityChildSubItemDescription(
+		int row,
+		int column) const override;
+	QString accessibilityChildSubItemIdentifier(
+		int row,
+		int column) const override;
 	bool accessibilityChildSupportsActions(int index) const override;
 	quintptr accessibilityChildIdentity(int index) const override;
 	int accessibilityChildIndexByIdentity(quintptr identity) const override;
@@ -305,6 +327,8 @@ protected:
 	void mousePressEvent(QMouseEvent *e) override;
 	void mouseReleaseEvent(QMouseEvent *e) override;
 	void resizeEvent(QResizeEvent *e) override;
+	void showEvent(QShowEvent *e) override;
+	void hideEvent(QHideEvent *e) override;
 	void enterEventHook(QEnterEvent *e) override;
 	void leaveEventHook(QEvent *e) override;
 	void contextMenuEvent(QContextMenuEvent *e) override;
@@ -362,6 +386,9 @@ private:
 	Main::Session &session() const;
 
 	void dialogRowReplaced(Row *oldRow, Row *newRow);
+	void replaceFilterResult(
+		std::vector<FilterResult>::iterator first,
+		Row *newRow);
 
 	void setState(WidgetState state);
 	void editOpenedFilter();
@@ -384,6 +411,7 @@ private:
 
 	void clearMouseSelection(bool clearSelection = false);
 	void deselectAllRows();
+	[[nodiscard]] bool canSelectChat(History *history) const;
 	void mousePressReleased(
 		QPoint globalPosition,
 		Qt::MouseButton button,
@@ -392,6 +420,8 @@ private:
 	void clearIrrelevantState();
 	void selectByMouse(QPoint globalPosition);
 	void preloadRowsData();
+	[[nodiscard]] std::vector<FullMsgId> listViewRows() const;
+	void refreshListViews();
 	void scrollToItem(int top, int height);
 	void scrollToDefaultSelected();
 	void scrollToFilteredSelected();
@@ -403,6 +433,8 @@ private:
 		bool pressedTopicJump,
 		bool pressedRightButton);
 	void clearPressed();
+	[[nodiscard]] bool canDragSelect() const;
+	void updateDragSelection(QPoint globalPosition);
 	void setHashtagPressed(int pressed);
 	void setFilteredPressed(
 		int pressed,
@@ -448,12 +480,12 @@ private:
 	void invalidateCachedRow(uint64 rowId);
 	void invalidateLoadedUserpics();
 	void paintCachedRowOverlays(
-		Painter &p,
+		QPainter &p,
 		not_null<Row*> row,
 		uint64 rowId,
 		const Ui::PaintContext &context);
 	void paintAnimatedPreview(
-		Painter &p,
+		QPainter &p,
 		not_null<Ui::MessageView*> view,
 		CachedRow &cached,
 		const Ui::PaintContext &context);
@@ -493,6 +525,9 @@ private:
 	void fillSearchResultMenu(
 		not_null<Ui::PopupMenu*> menu,
 		FullMsgId itemId);
+	void fillFoundMessageMenu(
+		not_null<Ui::PopupMenu*> menu,
+		FullMsgId itemId);
 
 	void refreshShownList();
 	void rebuildCommunitySections();
@@ -525,55 +560,23 @@ private:
 	[[nodiscard]] bool communityModeShown() const;
 
 	void paintCollapsedRows(
-		Painter &p,
+		QPainter &p,
 		QRect clip) const;
 	void paintCollapsedRow(
-		Painter &p,
+		QPainter &p,
 		not_null<const CollapsedRow*> row,
 		bool selected) const;
 	void paintPeerSearchResult(
-		Painter &p,
+		QPainter &p,
 		not_null<const PeerSearchResult*> result,
 		const Ui::PaintContext &context);
 	void paintSearchTags(
-		Painter &p,
+		QPainter &p,
 		const Ui::PaintContext &context) const;
-	//void paintSearchInChat(
-	//	Painter &p,
-	//	const Ui::PaintContext &context) const;
-	//void paintSearchInPeer(
-	//	Painter &p,
-	//	not_null<PeerData*> peer,
-	//	Ui::PeerUserpicView &userpic,
-	//	int top,
-	//	const Ui::Text::String &text) const;
-	//void paintSearchInSaved(
-	//	Painter &p,
-	//	int top,
-	//	const Ui::Text::String &text) const;
-	//void paintSearchInReplies(
-	//	Painter &p,
-	//	int top,
-	//	const Ui::Text::String &text) const;
-	//void paintSearchInTopic(
-	//	Painter &p,
-	//	const Ui::PaintContext &context,
-	//	not_null<Data::ForumTopic*> topic,
-	//	Ui::PeerUserpicView &userpic,
-	//	int top,
-	//	const Ui::Text::String &text) const;
-	//template <typename PaintUserpic>
-	//void paintSearchInFilter(
-	//	Painter &p,
-	//	PaintUserpic paintUserpic,
-	//	int top,
-	//	const style::icon *icon,
-	//	const Ui::Text::String &text) const;
 	[[nodiscard]] bool archiveSearchActive() const;
 	[[nodiscard]] bool communitySearchActive() const;
 	void updateSearchIn();
-	void repaintSearchResult(int index);
-	void repaintPreviewResult(int index);
+	void repaintSearchResult(FakeRow *row, bool preview);
 
 	[[nodiscard]] bool computeSearchWithPostsPreview() const;
 
@@ -583,6 +586,9 @@ private:
 	Row *shownRowByKey(Key key);
 	[[nodiscard]] const std::vector<SubItem> &activeSubItems(
 		not_null<const Row*> row) const;
+	[[nodiscard]] std::optional<SubItem> accessibilitySubItemAt(
+		int row,
+		int column) const;
 	enum class AccessibilityCohort {
 		Hashtag,
 		Filtered,
@@ -708,6 +714,8 @@ private:
 	int _collapsedSelected = -1;
 	int _collapsedPressed = -1;
 	bool _skipTopDialog = false;
+	std::unique_ptr<Selection> _selection;
+	bool _selectionPress = false;
 	Row *_selected = nullptr;
 	Row *_pressed = nullptr;
 	MsgId _pressedTopicJumpRootId;
@@ -719,7 +727,7 @@ private:
 	bool _selectedRightButton = false;
 	bool _pressedRightButton = false;
 
-	Row *_qdragging = nullptr;
+	bool _qdragging = false;
 
 	Row *_dragging = nullptr;
 	int _draggingIndex = -1;
@@ -786,7 +794,7 @@ private:
 	void mergeRestrictedSearchPositions(
 		const std::vector<Data::MessagePosition> &positions,
 		bool uniquePeers);
-	void paintRestrictedSearchProgress(Painter &p, int fullWidth);
+	void paintRestrictedSearchProgress(QPainter &p, int fullWidth);
 	[[nodiscard]] QString restrictedSearchHeaderStatus(
 		const QString &countText) const;
 	void syncRestrictedSearchProgressAnimation();
@@ -878,6 +886,7 @@ private:
 
 	rpl::variable<ChildListShown> _childListShown;
 	base::Timer _freezeTimer;
+	const std::unique_ptr<ListViews> _listViews;
 	float64 _narrowRatio = 0.;
 	bool _geometryInited = false;
 
@@ -885,6 +894,7 @@ private:
 
 	bool _searchLoading = false;
 	bool _searchWaiting = false;
+	bool _searchResultsDropped = false;
 
 	base::unique_qptr<Ui::PopupMenu> _menu;
 

@@ -12,7 +12,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session.h"
 #include "menu/menu_ttl_validator.h"
 #include "ui/text/format_values.h"
-#include "ui/text/text_utilities.h"
 
 #include "styles/style_chat_helpers.h"
 
@@ -56,6 +55,10 @@ void TTLButton::setVisible(bool visible) {
 
 bool TTLButton::isVisible() const {
 	return _button.isVisible();
+}
+
+bool TTLButton::isHidden() const {
+	return _button.isHidden();
 }
 
 void TTLButton::move(int x, int y) {

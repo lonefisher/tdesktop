@@ -21,7 +21,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/business/data_shortcut_messages.h"
 #include "data/components/recent_inline_bots.h"
 #include "data/data_chat_participant_status.h"
-#include "data/data_message_reaction_id.h"
 #include "data/data_premium_limits.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
@@ -39,7 +38,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_keys.h"
 #include "lang/lang_numbers_animation.h"
 #include "main/main_account.h"
-#include "main/main_app_config.h"
 #include "main/main_session.h"
 #include "menu/menu_send.h"
 #include "settings/business/settings_quick_replies.h"
@@ -52,12 +50,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/chat/attach/attach_send_files_way.h"
 #include "ui/chat/chat_style.h"
 #include "ui/chat/chat_theme.h"
-#include "ui/controls/jump_down_button.h"
-#include "ui/text/format_values.h"
-#include "ui/text/text_utilities.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/scroll_area.h"
-#include "ui/painter.h"
 #include "ui/screen_reader_mode.h"
 #include "window/themes/window_theme.h"
 #include "window/section_widget.h"
@@ -69,6 +63,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_chat_helpers.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
+
+#include <QtGui/QPainter>
 
 namespace Settings {
 namespace {
@@ -150,6 +146,7 @@ private:
 		const FullMsgId &context) override;
 	void listHandleViaClick(not_null<UserData*> bot) override;
 	not_null<Ui::ChatTheme*> listChatTheme() override;
+	not_null<const Ui::ChatStyle*> listChatStyle() override;
 	CopyRestrictionType listCopyRestrictionType(HistoryItem *item) override;
 	CopyRestrictionType listCopyMediaRestrictionType(
 		not_null<HistoryItem*> item) override;
@@ -165,7 +162,7 @@ private:
 		FullMsgId context,
 		bool showInMediaView) override;
 	void listPaintEmpty(
-		Painter &p,
+		QPainter &p,
 		const Ui::ChatPaintContext &context) override;
 	QString listElementAuthorRank(not_null<const Element*> view) override;
 	bool listElementHideTopicButton(not_null<const Element*> view) override;
@@ -217,7 +214,7 @@ private:
 	bool sendExistingDocument(
 		not_null<DocumentData*> document,
 		Api::SendOptions options,
-		std::optional<MsgId> localId);
+		TextWithTags caption);
 	void sendExistingPhoto(not_null<PhotoData*> photo);
 	bool sendExistingPhoto(
 		not_null<PhotoData*> photo,
@@ -240,8 +237,7 @@ private:
 		not_null<HistoryItem*> item,
 		Api::SendOptions options,
 		mtpRequestId *const saveEditMsgRequestId,
-		bool spoilered,
-		Api::VideoCoverEdit videoCover);
+		Api::MediaEdit mediaEdit);
 	void chooseAttach(std::optional<bool> overrideSendImagesAsPhotos);
 	[[nodiscard]] FullReplyTo replyTo() const;
 	void doSetInnerFocus();
@@ -265,7 +261,7 @@ private:
 	rpl::variable<QString> _shortcut;
 	rpl::variable<Container> _container;
 	rpl::variable<int> _count;
-	std::shared_ptr<Ui::ChatStyle> _style;
+	const std::unique_ptr<Ui::ChatStyle> _style;
 	std::shared_ptr<Ui::ChatTheme> _theme;
 	QPointer<ListWidget> _inner;
 	std::unique_ptr<Ui::RpWidget> _controlsWrap;
@@ -338,14 +334,19 @@ ShortcutMessages::ShortcutMessages(
 , _scroll(scroll)
 , _history(_session->data().history(_session->user()->id))
 , _shortcutId(shortcutId)
-, _shortcut(
-	_session->data().shortcutMessages().lookupShortcut(shortcutId).name)
 , _container(std::move(containerValue))
+, _style(std::make_unique<Ui::ChatStyle>(_session->colorIndicesValue()))
 , _cornerButtons(
 		_scroll,
-		controller->chatStyle(),
+		_style.get(),
 		static_cast<HistoryView::CornerButtonsDelegate*>(this)) {
 	const auto messages = &_session->data().shortcutMessages();
+	if (const auto shortcut = messages->lookupShortcut(shortcutId)) {
+		_shortcutId = shortcut->id;
+		_shortcut = shortcut->name;
+	} else {
+		crl::on_main(this, [=] { _showBackRequests.fire({}); });
+	}
 
 	messages->shortcutIdChanged(
 	) | rpl::on_next([=](Data::ShortcutIdChange change) {
@@ -359,7 +360,10 @@ ShortcutMessages::ShortcutMessages(
 	}, lifetime());
 	messages->shortcutsChanged(
 	) | rpl::on_next([=] {
-		_shortcut = messages->lookupShortcut(_shortcutId.current()).name;
+		const auto id = _shortcutId.current();
+		if (const auto shortcut = messages->lookupShortcut(id)) {
+			_shortcut = shortcut->name;
+		}
 	}, lifetime());
 
 	controller->chatStyle()->paletteChanged(
@@ -367,9 +371,14 @@ ShortcutMessages::ShortcutMessages(
 		_scroll->updateBars();
 	}, _scroll->lifetime());
 
-	_style = std::make_shared<Ui::ChatStyle>(_session->colorIndicesValue());
 	_theme = std::shared_ptr<Ui::ChatTheme>(
 		Window::Theme::DefaultChatThemeOn(lifetime()));
+	rpl::single(rpl::empty) | rpl::then(
+		controller->chatStyle()->paletteChanged()
+	) | rpl::on_next([=] {
+		const auto theme = controller->chatStyleTheme();
+		_style->apply(theme ? theme.get() : _theme.get());
+	}, lifetime());
 
 	_inner = Ui::CreateChild<ListWidget>(
 		this,
@@ -665,6 +674,7 @@ void ShortcutMessages::setupComposeControls() {
 	});
 	_composeControls->setHistory({
 		.history = _history.get(),
+		.lookupView = _inner->viewLookup(),
 		.sendActionFactory = [=] { return prepareSendAction({}); },
 		.writeRestriction = std::move(writeRestriction),
 	});
@@ -694,13 +704,11 @@ void ShortcutMessages::setupComposeControls() {
 	) | rpl::on_next([=](auto data) {
 		if (const auto item = _session->data().message(data.fullId)) {
 			if (item->isBusinessShortcut()) {
-				const auto spoiler = data.spoilered;
 				edit(
 					item,
 					data.options,
 					saveEditMsgRequestId,
-					spoiler,
-					data.videoCover);
+					std::move(data.media));
 			}
 		}
 	}, lifetime());
@@ -725,7 +733,10 @@ void ShortcutMessages::setupComposeControls() {
 	_composeControls->fileChosen(
 	) | rpl::on_next([=](ChatHelpers::FileChosen data) {
 		_controller->hideLayer(anim::type::normal);
-		sendExistingDocument(data.document, {}, std::nullopt);
+		sendExistingDocument(
+			data.document,
+			data.options,
+			std::move(data.caption));
 	}, lifetime());
 
 	_composeControls->photoChosen(
@@ -803,9 +814,7 @@ void ShortcutMessages::setupComposeControls() {
 base::weak_qptr<Ui::RpWidget> ShortcutMessages::createPinnedToBottom(
 		not_null<Ui::RpWidget*> parent) {
 	auto placeholder = rpl::deferred([=] {
-		return _shortcutId.value();
-	}) | rpl::map([=](BusinessShortcutId id) {
-		return _session->data().shortcutMessages().lookupShortcut(id).name;
+		return _shortcut.value();
 	}) | rpl::map([=](const QString &shortcut) {
 		return (shortcut == u"away"_q)
 			? tr::lng_away_message_placeholder()
@@ -993,6 +1002,10 @@ not_null<Ui::ChatTheme*> ShortcutMessages::listChatTheme() {
 	return _theme.get();
 }
 
+not_null<const Ui::ChatStyle*> ShortcutMessages::listChatStyle() {
+	return _style.get();
+}
+
 CopyRestrictionType ShortcutMessages::listCopyRestrictionType(
 		HistoryItem *item) {
 	return CopyRestrictionType::None;
@@ -1044,7 +1057,7 @@ void ShortcutMessages::listOpenDocument(
 }
 
 void ShortcutMessages::listPaintEmpty(
-		Painter &p,
+		QPainter &p,
 		const Ui::ChatPaintContext &context) {
 	Expects(_emptyIcon != nullptr);
 
@@ -1216,14 +1229,16 @@ void ShortcutMessages::sendVoice(ComposeControls::VoiceToSend &&data) {
 		data.duration,
 		data.video,
 		data.videoSource,
+		std::move(data.transcription),
 		std::move(action));
 
 	_composeControls->cancelReplyMessage();
-	_composeControls->clearListenState();
+	_composeControls->clearListenState(data.preview);
 	finishSending();
 }
 
 void ShortcutMessages::send(Api::SendOptions options) {
+	options.fromStickerSet = _composeControls->hasEmojiFromPack();
 	if (showPremiumRequired()) {
 		return;
 	}
@@ -1244,8 +1259,7 @@ void ShortcutMessages::edit(
 		not_null<HistoryItem*> item,
 		Api::SendOptions options,
 		mtpRequestId *const saveEditMsgRequestId,
-		bool spoilered,
-		Api::VideoCoverEdit videoCover) {
+		Api::MediaEdit mediaEdit) {
 	if (*saveEditMsgRequestId) {
 		return;
 	}
@@ -1295,7 +1309,10 @@ void ShortcutMessages::edit(
 			*saveEditMsgRequestId = 0;
 		}
 
-		if (ranges::contains(Api::kDefaultEditMessagesErrors, error)) {
+		if (error == Api::kAlbumOrderFailed) {
+			_controller->showToast(
+				tr::lng_unconfirmed_auth_review_failed(tr::now));
+		} else if (ranges::contains(Api::kDefaultEditMessagesErrors, error)) {
 			_controller->showToast(tr::lng_edit_error(tr::now));
 		} else if (error == u"MESSAGE_NOT_MODIFIED"_q) {
 			_composeControls->cancelEditMessage();
@@ -1315,8 +1332,7 @@ void ShortcutMessages::edit(
 		options,
 		crl::guard(this, done),
 		crl::guard(this, fail),
-		spoilered,
-		videoCover);
+		mediaEdit);
 
 	_composeControls->hidePanelsAnimated();
 	doSetInnerFocus();
@@ -1502,15 +1518,14 @@ void ShortcutMessages::doSetInnerFocus() {
 bool ShortcutMessages::sendExistingDocument(
 		not_null<DocumentData*> document,
 		Api::SendOptions options,
-		std::optional<MsgId> localId) {
+		TextWithTags caption) {
 	if (showPremiumRequired()) {
 		return false;
 	}
 
-	Api::SendExistingDocument(
-		Api::MessageToSend(prepareSendAction(options)),
-		document,
-		localId);
+	auto message = Api::MessageToSend(prepareSendAction(options));
+	message.textWithTags = std::move(caption);
+	Api::SendExistingDocument(std::move(message), document);
 
 	_composeControls->clearFieldAfterStickerSend();
 	_composeControls->cancelReplyMessage();

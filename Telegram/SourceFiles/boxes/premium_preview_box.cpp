@@ -20,7 +20,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_streaming.h"
 #include "history/view/media/history_view_sticker.h"
 #include "history/view/history_view_element.h"
-#include "info/profile/info_profile_icon.h"
 #include "lang/lang_keys.h"
 #include "lottie/lottie_single_player.h"
 #include "main/main_domain.h" // kMaxAccounts
@@ -31,14 +30,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/sections/settings_premium.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/chat/chat_style.h"
-#include "ui/chat/chat_theme.h"
 #include "ui/controls/feature_list.h"
 #include "ui/effects/gradient.h"
 #include "ui/effects/path_shift_gradient.h"
 #include "ui/effects/premium_graphics.h"
 #include "ui/effects/premium_promo_particles.h"
 #include "ui/layers/generic_box.h"
-#include "ui/text/text.h"
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/gradient_round_button.h"
@@ -48,7 +45,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/vertical_list.h"
 #include "window/window_session_controller.h"
 
-#include "styles/style_calls.h"
 #include "styles/style_credits.h" // upgradeGiftSubtext
 #include "styles/style_info.h" // infoStarsUnderstood
 #include "styles/style_layers.h"
@@ -66,6 +62,11 @@ constexpr auto kToggleStickerTimeout = 2 * crl::time(1000);
 constexpr auto kStarOpacityOff = 0.1;
 constexpr auto kStarOpacityOn = 1.;
 constexpr auto kStarPeriod = 3 * crl::time(1000);
+constexpr auto kBezelCornerRatio = 126. / 780;
+constexpr auto kBezelControlRatio = 43. / 780;
+constexpr auto kBezelSolidRatio = 18. / 780;
+constexpr auto kBezelOuterRatio = 32. / 780;
+constexpr auto kDefaultVideoSize = QSize(780, 1170);
 
 using Data::ReactionId;
 
@@ -540,11 +541,6 @@ void PreloadSticker(const std::shared_ptr<Data::DocumentMedia> &media) {
 	return result;
 }
 
-struct VideoPreviewDocument {
-	DocumentData *document = nullptr;
-	RectPart align = RectPart::Bottom;
-};
-
 [[nodiscard]] bool VideoAlignToTop(PremiumFeature section) {
 	return (section == PremiumFeature::MoreUpload)
 		|| (section == PremiumFeature::NoAds)
@@ -623,49 +619,31 @@ struct VideoPreviewDocument {
 		int width,
 		int height,
 		bool alignToBottom) {
-	const auto radius = style::ConvertScaleExact(20.);
-	const auto thickness = style::ConvertScaleExact(6.);
-	const auto skip = thickness / 2.;
+	const auto right = left + width;
+	const auto open = alignToBottom ? (top + height) : top;
+	const auto closed = alignToBottom ? top : (top + height);
+	const auto sign = alignToBottom ? 1 : -1;
+	const auto corner = width * kBezelCornerRatio;
+	const auto control = width * kBezelControlRatio;
 	auto path = QPainterPath();
-	if (alignToBottom) {
-		path.moveTo(left - skip, top + height);
-		path.lineTo(left - skip, top - skip + radius);
-		path.arcTo(
-			left - skip,
-			top - skip,
-			radius * 2,
-			radius * 2,
-			180,
-			-90);
-		path.lineTo(left + width + skip - radius, top - skip);
-		path.arcTo(
-			left + width + skip - 2 * radius,
-			top - skip,
-			radius * 2,
-			radius * 2,
-			90,
-			-90);
-		path.lineTo(left + width + skip, top + height);
-	} else {
-		path.moveTo(left - skip, top);
-		path.lineTo(left - skip, top + height + skip - radius);
-		path.arcTo(
-			left - skip,
-			top + height + skip - 2 * radius,
-			radius * 2,
-			radius * 2,
-			180,
-			90);
-		path.lineTo(left + width + skip - radius, top + height + skip);
-		path.arcTo(
-			left + width + skip - 2 * radius,
-			top + height + skip - 2 * radius,
-			radius * 2,
-			radius * 2,
-			270,
-			90);
-		path.lineTo(left + width + skip, top);
-	}
+	path.moveTo(left, open);
+	path.lineTo(left, closed + sign * corner);
+	path.cubicTo(
+		left,
+		closed + sign * control,
+		left + control,
+		closed,
+		left + corner,
+		closed);
+	path.lineTo(right - corner, closed);
+	path.cubicTo(
+		right - control,
+		closed,
+		right,
+		closed + sign * control,
+		right,
+		closed + sign * corner);
+	path.lineTo(right, open);
 	return path;
 }
 
@@ -710,29 +688,19 @@ struct VideoPreviewDocument {
 	};
 	const auto state = lifetime.make_state<State>(std::move(shared), [] {});
 	state->media = document->createMediaView();
-	if (const auto image = state->media->thumbnailInline()) {
-		if (image->width() > 0) {
-			const auto width = st::premiumVideoWidth;
-			const auto height = std::max(
-				int(base::SafeRound(
-					float64(width) * image->height() / image->width())),
-				1);
-			using Option = Images::Option;
-			const auto corners = alignToBottom
-				? (Option::RoundSkipBottomLeft
-					| Option::RoundSkipBottomRight)
-				: (Option::RoundSkipTopLeft
-					| Option::RoundSkipTopRight);
-			state->blurred = Images::Prepare(
-				image->original(),
-				QSize(width, height) * style::DevicePixelRatio(),
-				{ .options = (Option::Blur | Option::RoundLarge | corners) });
-		}
-	}
+	const auto video = document->dimensions.isEmpty()
+		? kDefaultVideoSize
+		: document->dimensions;
 	const auto width = st::premiumVideoWidth;
-	const auto height = state->blurred.height()
-		? (state->blurred.height() / state->blurred.devicePixelRatio())
-		: width;
+	const auto height = std::max(
+		int(base::SafeRound(float64(width) * video.height() / video.width())),
+		1);
+	if (const auto image = state->media->thumbnailInline()) {
+		state->blurred = Images::Prepare(
+			image->original(),
+			QSize(width, height) * style::DevicePixelRatio(),
+			{ .options = Images::Option::Blur });
+	}
 	const auto left = (st::boxWideWidth - width) / 2;
 	const auto top = alignToBottom ? (st::premiumPreviewHeight - height) : 0;
 	state->frame = GenerateFrame(left, top, width, height, alignToBottom);
@@ -774,38 +742,35 @@ struct VideoPreviewDocument {
 	result->paintRequest(
 	) | rpl::on_next([=] {
 		auto p = QPainter(result);
-		const auto paintFrame = [&](QColor color, float64 thickness) {
-			auto hq = PainterHighQualityEnabler(p);
-			auto pen = QPen(color);
-			pen.setWidthF(style::ConvertScaleExact(thickness));
-			p.setPen(pen);
-			p.setBrush(Qt::NoBrush);
-			p.drawPath(state->frame);
-		};
 
 		check();
 		const auto ready = state->instance.player().ready()
 			&& !state->instance.player().videoSize().isEmpty();
 		const auto size = QSize(width, height) * style::DevicePixelRatio();
 
-		using namespace Images;
-		auto rounding = CornersMaskRef(
-			Images::CornersMask(ImageRoundRadius::Large));
-		if (alignToBottom) {
-			rounding.p[kBottomLeft] = rounding.p[kBottomRight] = nullptr;
-		} else {
-			rounding.p[kTopLeft] = rounding.p[kTopRight] = nullptr;
-		}
 		const auto frame = !ready
 			? state->blurred
 			: state->instance.frame({
 				.resize = size,
 				.outer = size,
-				.rounding = rounding,
 			});
-		paintFrame(QColor(0, 0, 0, 128), 12.);
-		p.drawImage(QRect(left, top, width, height), frame);
-		paintFrame(Qt::black, 6.6);
+		{
+			auto hq = PainterHighQualityEnabler(p);
+			p.strokePath(
+				state->frame,
+				QPen(QColor(0, 0, 0, 128), 2 * width * kBezelOuterRatio));
+			p.strokePath(
+				state->frame,
+				QPen(Qt::black, 2 * width * kBezelSolidRatio));
+			if (frame.isNull()) {
+				p.fillPath(state->frame, Qt::black);
+			} else {
+				p.save();
+				p.setClipPath(state->frame);
+				p.drawImage(QRect(left, top, width, height), frame);
+				p.restore();
+			}
+		}
 		if (ready) {
 			state->loading.stop();
 			const auto &track = state->instance.info().video.state;
@@ -1751,7 +1716,7 @@ void UpgradedStoriesPreviewBox(
 		.icon = &st::settingsStoriesIconViews,
 	});
 	entries.push_back({
-		.title = tr::lng_premium_stories_subtitle_expiration(),
+		.title = tr::lng_premium_stories_subtitle_period(),
 		.about = tr::lng_premium_stories_about_expiration(WithEntities),
 		.icon = &st::settingsStoriesIconExpiration,
 	});
@@ -1761,12 +1726,12 @@ void UpgradedStoriesPreviewBox(
 		.icon = &st::settingsStoriesIconDownload,
 	});
 	entries.push_back({
-		.title = tr::lng_premium_stories_subtitle_caption(),
+		.title = tr::lng_premium_stories_subtitle_longer_captions(),
 		.about = tr::lng_premium_stories_about_caption(WithEntities),
 		.icon = &st::settingsStoriesIconCaption,
 	});
 	entries.push_back({
-		.title = tr::lng_premium_stories_subtitle_links(),
+		.title = tr::lng_premium_stories_subtitle_caption_formatting(),
 		.about = tr::lng_premium_stories_about_links(WithEntities),
 		.icon = &st::settingsStoriesIconLinks,
 	});
@@ -1775,12 +1740,6 @@ void UpgradedStoriesPreviewBox(
 		? st::storiesPremiumPreviewLimits
 		: st::defaultPremiumLimits;
 	Ui::Premium::ShowListBox(box, listStyle, std::move(entries));
-
-	Ui::AddDividerText(
-		box->verticalLayout(),
-		tr::lng_premium_stories_about_mobile(),
-		st::defaultBoxDividerLabelPadding,
-		dark ? st::groupCallDividerLabel : st::defaultDividerLabel);
 }
 
 void TelegramBusinessPreviewBox(

@@ -10,7 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/object_ptr.h"
 
 struct HistoryMessageSuggestion;
-class Painter;
+class QPainter;
 
 namespace Window {
 class SessionController;
@@ -22,8 +22,13 @@ class Show;
 
 namespace Data {
 struct UniqueGift;
+struct GiftUpgradeResult;
 class SavedStarGiftId;
 } // namespace Data
+
+namespace Gram {
+struct NftItem;
+} // namespace Gram
 
 namespace MTP {
 class Error;
@@ -80,7 +85,8 @@ void ShowBuyResaleGiftBox(
 	std::shared_ptr<Data::UniqueGift> gift,
 	bool forceTon,
 	not_null<PeerData*> to,
-	Fn<void(bool ok)> closeParentBox);
+	Fn<void(bool ok)> closeParentBox,
+	Fn<void()> onPaid = nullptr);
 
 [[nodiscard]] object_ptr<Ui::GenericBox> MakeResaleGiftPriceChangeBox(
 	CreditsAmount price,
@@ -114,12 +120,21 @@ void ShowActionLocked(
 	const QString &slug);
 
 void PaintGiftMoveUserpic(
-	Painter &p,
+	QPainter &p,
 	int x,
 	int y,
 	int outerWidth,
 	int size,
 	const style::icon &icon);
+void PaintGiftMoveUserpic(
+	QPainter &p,
+	int x,
+	int y,
+	int outerWidth,
+	int size,
+	const style::icon &icon,
+	const QColor &top,
+	const QColor &bottom);
 void ShowToastWithAction(
 	std::shared_ptr<Ui::Show> show,
 	Ui::Toast::Config &&config,
@@ -131,6 +146,9 @@ void ShowGiftMovedToast(
 	TextWithEntities text,
 	Fn<void()> view);
 [[nodiscard]] TextWithEntities WalletCollectiblesPath();
+[[nodiscard]] bool ListedGift(
+	const Gram::NftItem &item,
+	const std::shared_ptr<Data::UniqueGift> &gift);
 
 struct GiftPasswordStep {
 	Fn<void(
@@ -147,3 +165,6 @@ void RequestWithGiftPassword(
 	not_null<Window::SessionController*> window,
 	not_null<Ui::BoxContent*> confirmation,
 	GiftPasswordStep step);
+void MoveCraftedGiftToWallet(
+	not_null<Window::SessionController*> window,
+	const Data::GiftUpgradeResult &result);

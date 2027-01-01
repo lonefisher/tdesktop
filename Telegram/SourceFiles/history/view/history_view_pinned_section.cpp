@@ -9,12 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "api/api_messages_search.h"
 #include "apiwrap.h"
-#include "base/qt/qt_key_modifiers.h"
-#include "base/call_delayed.h"
-#include "base/event_filter.h"
-#include "base/timer_rpl.h"
 #include "core/application.h"
-#include "core/file_utilities.h"
 #include "core/shortcuts.h"
 #include "data/data_changes.h"
 #include "data/data_channel.h"
@@ -39,14 +34,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_view_swipe_back_session.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
-#include "platform/platform_specific.h"
 #include "storage/storage_account.h"
-#include "ui/boxes/confirm_box.h"
 #include "ui/chat/chat_style.h"
-#include "ui/layers/generic_box.h"
-#include "ui/text/format_values.h"
 #include "ui/text/text_utilities.h"
-#include "ui/toast/toast.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/elastic_scroll.h"
 #include "ui/widgets/shadow.h"
@@ -61,6 +51,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_chat_helpers.h"
 #include "styles/style_window.h"
 
+#include <QtGui/QPainter>
 #include <QtCore/QMimeData>
 
 namespace HistoryView {
@@ -153,7 +144,7 @@ PinnedWidget::PinnedWidget(
 	not_null<Data::Thread*> thread,
 	std::shared_ptr<PinnedThreadLifetime> threadLifetime)
 : Window::SectionWidget(parent, controller, thread->peer())
-, WindowListDelegate(controller)
+, WindowListDelegate(controller, PlainMode::Supported)
 , _thread(thread->migrateToOrMe())
 , _history(thread->owningHistory())
 , _migratedPeer(thread->asHistory()
@@ -178,12 +169,13 @@ PinnedWidget::PinnedWidget(
 		_scroll->updateBars();
 	}, _scroll->lifetime());
 
-	Window::ChatThemeValueFromPeer(
-		controller,
-		thread->peer()
-	) | rpl::on_next([=](std::shared_ptr<Ui::ChatTheme> &&theme) {
+	rpl::combine(
+		Window::ChatThemeValueFromPeer(controller, thread->peer()),
+		listBubblelessIncomingValue()
+	) | rpl::on_next([=](std::shared_ptr<Ui::ChatTheme> theme, bool) {
 		_theme = std::move(theme);
-		controller->setChatStyleTheme(_theme);
+		refreshChatStyle(_theme);
+		update();
 	}, lifetime());
 
 	_topBar->setActiveChat(
@@ -509,7 +501,7 @@ Dialogs::RowDescriptor PinnedWidget::activeChat() const {
 QPixmap PinnedWidget::grabForShowAnimation(const Window::SectionSlideParams &params) {
 	_topBar->updateControlsVisibility();
 	if (params.withTopBarShadow) _topBarShadow->hide();
-	auto result = Ui::GrabWidget(this);
+	auto result = grabWithChatStyle(this, _theme);
 	if (params.withTopBarShadow) _topBarShadow->show();
 	_translateBar->hide();
 	return result;
@@ -672,7 +664,7 @@ void PinnedWidget::paintEvent(QPaintEvent *e) {
 	const auto aboveHeight = _topBar->height();
 	const auto bg = e->rect().intersected(
 		QRect(0, aboveHeight, width(), height() - aboveHeight));
-	SectionWidget::PaintBackground(controller(), _theme.get(), this, bg);
+	paintChatBackground(this, _theme.get(), bg);
 }
 
 void PinnedWidget::onScroll() {
@@ -698,6 +690,7 @@ void PinnedWidget::showAnimatedHook(
 }
 
 void PinnedWidget::showFinishedHook() {
+	applyChatStyle(_theme);
 	_topBar->setAnimatingMode(false);
 	_inner->showFinished();
 	_translateBar->show();
@@ -921,7 +914,7 @@ void PinnedWidget::listOpenDocument(
 }
 
 void PinnedWidget::listPaintEmpty(
-	Painter &p,
+	QPainter &p,
 	const Ui::ChatPaintContext &context) {
 }
 
@@ -940,6 +933,10 @@ History *PinnedWidget::listTranslateHistory() {
 
 void PinnedWidget::listAddTranslatedItems(
 	not_null<TranslateTracker*> tracker) {
+}
+
+PreviewDestination PinnedWidget::listSendDestination() {
+	return { _thread };
 }
 
 Ui::ElasticScroll *PinnedWidget::listScrollArea() const {

@@ -8,8 +8,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "wallet/wallet_session.h"
 
 #include "apiwrap.h"
-#include "base/call_delayed.h"
 #include "base/platform/base_platform_info.h"
+#include "base/call_delayed.h"
 #include "base/openssl_help.h"
 #include "base/random.h"
 #include "base/unixtime.h"
@@ -42,6 +42,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "wallet/wallet_session_gift_moves.h"
 #include "wallet/wallet_session_onchain_gifts.h"
 #include "wallet/wallet_session_served.h"
+#include "wallet/wallet_session_username_payments.h"
 #include "wallet/wallet_session_waits.h"
 #include "wallet/wallet_stream.h"
 #include "wallet/wallet_ton_connect.h"
@@ -50,7 +51,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "wallet/wallet_unlock.h"
 #include "wallet/wallet_user_addresses.h"
 #include "wallet/wallet_vault.h"
-
 #include "wallet_engine.hpp"
 
 #include <QtCore/QUuid>
@@ -1737,7 +1737,6 @@ void KeepSubmittedRecipient(
 	}
 	result.image = WebDocumentFromServer(data.vimage());
 	result.imageSmall = WebDocumentFromServer(data.vimage_small());
-	result.contentUrl = WebDocumentFromServer(data.vcontent_url());
 	result.lottie = WebDocumentFromServer(data.vlottie());
 	if (!FillServedGift(session, result, data.vgift())) {
 		Gram::ClassifyNftKind(result);
@@ -1839,6 +1838,8 @@ void SetDirectedAmount(
 			// Withdrawal by direction, with the date and the amount. That
 			// is exactly the graceful degradation this constructor exists
 			// for, so no lang key is invented for it.
+		}, [&](const MTPDwalletTransactionPeerStaking &data) {
+			ReadStakingAction(result, data.vaction());
 		});
 		if (const auto nft = data.vnft()) {
 			if (auto record = CollectibleFromServer(session, *nft)) {
@@ -2029,6 +2030,12 @@ std::vector<CollectibleRecord> CollectiblesFromServer(
 	for (const auto &item : list) {
 		if (auto mapped = CollectibleFromServer(session, item)) {
 			if (seen.emplace(mapped->address).second) {
+				if (mapped->kind == Gram::NftKind::TelegramUsername) {
+					const auto owner = qs(item.data().vowner_address());
+					mapped->realOwner = owner.isEmpty()
+						? session->wallet().address().value_or(QString())
+						: CanonicalAddress(owner);
+				}
 				result.push_back(std::move(*mapped));
 			}
 		}
@@ -2210,6 +2217,7 @@ Session::Session(not_null<Main::Session*> session)
 , _collectibleWaits(std::make_unique<CollectibleWaits>([=] {
 	updatePollingState();
 }))
+, _usernamePayments(std::make_unique<UsernamePayments>(session))
 , _pollTimer([=] { pollTick(); })
 , _gaslessTimer([=] { refreshGaslessInfo(); })
 , _decryptRetryTimer([=] { settleDeferredDecrypts(); })
@@ -2302,6 +2310,10 @@ UserAddresses &Session::userAddresses() {
 	return *_userAddresses;
 }
 
+UsernamePayments &Session::usernamePayments() {
+	return *_usernamePayments;
+}
+
 TonConnect &Session::tonConnect() {
 	return *_tonConnect;
 }
@@ -2333,6 +2345,7 @@ void Session::setPanel(std::unique_ptr<Ui::SeparatePanel> panel) {
 		_stateApi.request(base::take(_waltBalanceRequestId)).cancel();
 		_waltBalanceRequested = false;
 		_existingWaltBalanceUrl = QString();
+		cancelStakingInfoRequest();
 		_windowSend.operationId.clear();
 	}
 }
@@ -7694,14 +7707,18 @@ void Session::refreshCollectibles(bool force) {
 }
 
 bool Session::collectiblesHasNext() const {
-	return _collectiblesHasMore;
+	return _collectiblesHasMore.current();
+}
+
+rpl::producer<bool> Session::collectiblesHasNextValue() const {
+	return _collectiblesHasMore.value();
 }
 
 void Session::loadMoreCollectibles() {
 	ensureLoaded();
 	if (_presence.current() != Presence::Ready
 		|| _collectiblesRequest
-		|| !_collectiblesHasMore) {
+		|| !collectiblesHasNext()) {
 		return;
 	}
 	requestCollectibles(true);
@@ -8505,6 +8522,7 @@ bool HistoryTransferHidden(const TransferItem &item, int64 minNanos) {
 		|| (item.kind == Kind::PeerTransfer);
 	return transfer
 		&& (item.onchainGift == TransferOnchainGift::None)
+		&& (item.staking == TransferStaking::None)
 		&& TransferMagnitudeBelowMinimum(item.amountNano, minNanos);
 }
 
@@ -8553,7 +8571,7 @@ void Session::estimateFee(
 		? GiftDepositInputError(
 			args,
 			_collectibles,
-			(_collectiblesCompletedAt > 0) && !_collectiblesHasMore)
+			(_collectiblesCompletedAt > 0) && !collectiblesHasNext())
 		: transfersCollectible
 		? SendError::None
 		: (args.amountNano <= 0
@@ -9068,7 +9086,6 @@ void Session::previewPrepared(uint64 flight, engine::SendMessageBody body) {
 	const auto own = active.request.identity
 		? active.request.identity->address
 		: QString();
-	const auto total = active.request.args.amountNano;
 	auto request = engine::SendPreviewRequest{ .intent = *active.intent };
 	_engine->run([client, tonConnect, served, request = std::move(request)] {
 		return served
@@ -9087,7 +9104,7 @@ void Session::previewPrepared(uint64 flight, engine::SendMessageBody body) {
 			: FeeResult{ .error = SendError::Failed };
 		if (tonConnect && result.error == SendError::None) {
 			result.emulation = std::make_shared<const TonConnectEmulation>(
-				ParseTonConnectEmulation(preview.emulation, own, total));
+				ParseTonConnectEmulation(preview.emulation, own));
 		}
 		finishPreview(flight, std::move(result));
 	}, [=, this](EngineError error) {
@@ -9429,6 +9446,15 @@ void Session::sendServed(
 		KeyAuthorization auth,
 		std::shared_ptr<const PreparedSend> prepared,
 		Fn<void(ServedResult)> done) {
+	const auto payment = (prepared && prepared->served)
+		? prepared->served->usernamePayment
+		: std::nullopt;
+	if (payment && done) {
+		done = [this, done = std::move(done)](ServedResult result) {
+			_usernamePayments->settled(result);
+			done(std::move(result));
+		};
+	}
 	const auto answer = _servedClaims->claim(
 		prepared ? prepared->served : nullptr,
 		prepared ? prepared->operationId : std::string(),
@@ -9436,13 +9462,16 @@ void Session::sendServed(
 	if (!answer) {
 		return;
 	}
+	auto link = payment
+		? _usernamePayments->link(*payment, prepared->operationId)
+		: TonConnectSendLink();
 	startSend(
 		std::move(auth),
 		std::move(prepared),
 		[=](SendError error) { SettleServed(*answer, error); },
 		nullptr,
 		nullptr,
-		{},
+		std::move(link),
 		answer);
 }
 
@@ -10030,6 +10059,10 @@ void Session::submitTransfer(
 	} else if (const auto handoff = _submission->tonConnectHandoff) {
 		if (!handoff(QString::fromLatin1(data.normal.toBase64()))) {
 			LOG(("Wallet Error: TON Connect transfer could not be stored."));
+			retireSubmittedTransferRecord(operationId, identity);
+			if (!persistSubmittedTransfers()) {
+				LOG(("Wallet Error: refused transfer handoff remains dirty."));
+			}
 			refuse(SendError::Failed, u"WALLET_TRANSFER_STORAGE_FAILED"_q);
 			return;
 		}

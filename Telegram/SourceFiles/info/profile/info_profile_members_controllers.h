@@ -12,6 +12,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/effects/animations.h"
 #include "ui/unread_badge.h"
 
+class QPainter;
+
 namespace Ui {
 class ChatStyle;
 } // namespace Ui
@@ -53,6 +55,14 @@ public:
 	[[nodiscard]] Type type() const;
 	void setRefreshCallback(Fn<void()> callback);
 	void refreshStatus() override;
+	void paintStatusText(
+		QPainter &p,
+		const style::PeerListItem &st,
+		int x,
+		int y,
+		int availableWidth,
+		int outerWidth,
+		bool selected) override;
 
 	[[nodiscard]] UserData *user() const;
 
@@ -66,7 +76,7 @@ public:
 		Fn<void()> updateCallback) override;
 	void elementsStopLastRipple() override;
 	int paintNameIconGetLeadingWidth(
-		Painter &p,
+		QPainter &p,
 		Fn<void()> repaint,
 		crl::time now,
 		int nameLeft,
@@ -74,7 +84,7 @@ public:
 		int outerWidth,
 		bool selected) override;
 	void elementsPaint(
-		Painter &p,
+		QPainter &p,
 		int outerWidth,
 		bool selected,
 		int selectedElement) override;
@@ -95,13 +105,13 @@ private:
 	[[nodiscard]] int pillHeight() const;
 	[[nodiscard]] const QImage &ensurePillCircle(const QColor &color) const;
 	void paintPill(
-		Painter &p,
+		QPainter &p,
 		int x,
 		int y,
 		int width,
 		const QColor &bgColor) const;
 	void paintColoredPill(
-		Painter &p,
+		QPainter &p,
 		int x,
 		int y,
 		int w,
@@ -112,18 +122,19 @@ private:
 		std::unique_ptr<Ui::RippleAnimation> &ripple,
 		int outerWidth);
 	void paintTag(
-		Painter &p,
+		QPainter &p,
 		QRect geometry,
 		int outerWidth,
 		bool over);
 	void paintRemove(
-		Painter &p,
+		QPainter &p,
 		QRect geometry,
 		int outerWidth,
 		bool over);
 	[[nodiscard]] QSize tagSize() const;
 	[[nodiscard]] QSize removeSize() const;
 	void checkHoverChanged(bool hovered);
+	void updateStatusScroll(bool hovered, int total);
 
 	Type _type;
 	TagMode _tagMode = TagMode::None;
@@ -132,10 +143,12 @@ private:
 	QString _removeText;
 	int _removeTextWidth = 0;
 	Ui::Animations::Simple _hoverAnimation;
+	Ui::Animations::Simple _statusScroll;
 	std::unique_ptr<Ui::RippleAnimation> _tagRipple;
 	std::unique_ptr<Ui::RippleAnimation> _removeRipple;
 	Fn<void()> _refreshCallback;
 	bool _wasHovered = false;
+	bool _statusHovered = false;
 
 };
 

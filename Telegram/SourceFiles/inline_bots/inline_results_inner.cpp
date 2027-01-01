@@ -27,16 +27,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mainwindow.h"
 #include "menu/menu_send.h" // SendMenu::FillSendMenu
 #include "ui/effects/path_shift_gradient.h"
-#include "ui/text/text_utilities.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/popup_menu.h"
-#include "ui/painter.h"
 #include "ui/ui_utility.h"
 #include "window/window_session_controller.h"
 
 #include "styles/style_chat_helpers.h"
 
+#include <QtGui/QPainter>
 #include <QtWidgets/QApplication>
 
 namespace InlineBots {
@@ -105,6 +104,10 @@ void Inner::visibleTopBottomUpdated(
 	if (_visibleTop != visibleTop) {
 		_visibleTop = visibleTop;
 		_lastScrolledAt = crl::now();
+		if (_selected >= 0) {
+			Ui::Tooltip::Hide();
+			updateSelected();
+		}
 		update();
 	}
 }
@@ -128,9 +131,15 @@ void Inner::checkRestrictedPeer() {
 					? tr::link(error.text)
 					: TextWithEntities{ error.text }),
 				st::stickersRestrictedLabel);
-			const auto lifting = error.boostsToLift;
 			_restrictedLabel->setClickHandlerFilter([=](auto...) {
-				window->resolveBoostState(peer->asChannel(), lifting);
+				const auto now = Data::RestrictionError(
+					peer,
+					ChatRestriction::SendInline);
+				if (now.boostsToLift) {
+					window->resolveBoostState(
+						peer->asChannel(),
+						now.boostsToLift);
+				}
 				return false;
 			});
 			_restrictedLabel->show();
@@ -187,10 +196,17 @@ int Inner::countHeight() {
 }
 
 QString Inner::tooltipText() const {
-	if (const auto lnk = ClickHandler::getActive()) {
-		return lnk->tooltip();
+	const auto link = ClickHandler::getActive();
+	if (!link) {
+		return {};
 	}
-	return QString();
+	const auto text = link->tooltip();
+	if (!_gallery || !text.isEmpty()) {
+		return text;
+	}
+	const auto item = _mosaic.maybeItemAt(_selected);
+	const auto result = item ? item->getResult() : nullptr;
+	return result ? result->photoTooltip() : QString();
 }
 
 QPoint Inner::tooltipPos() const {
@@ -212,7 +228,7 @@ void Inner::resizeEvent(QResizeEvent *e) {
 }
 
 void Inner::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	auto p = QPainter(this);
 	QRect r = e ? e->rect() : rect();
 	if (r != rect()) {
 		p.setClipRect(r);
@@ -222,7 +238,7 @@ void Inner::paintEvent(QPaintEvent *e) {
 	paintInlineItems(p, r);
 }
 
-void Inner::paintInlineItems(Painter &p, const QRect &r) {
+void Inner::paintInlineItems(QPainter &p, const QRect &r) {
 	if (_restrictedLabel) {
 		return;
 	}
@@ -258,6 +274,7 @@ void Inner::mousePressEvent(QMouseEvent *e) {
 	updateSelected();
 
 	_pressed = _selected;
+	Ui::Tooltip::Hide();
 	ClickHandler::pressed();
 	_previewTimer.callOnce(QApplication::startDragTime());
 }
@@ -348,7 +365,6 @@ void Inner::mouseMoveEvent(QMouseEvent *e) {
 
 void Inner::leaveEventHook(QEvent *e) {
 	clearSelection();
-	Ui::Tooltip::Hide();
 }
 
 void Inner::leaveToChildEvent(QEvent *e, QWidget *child) {
@@ -417,6 +433,7 @@ void Inner::contextMenuEvent(QContextMenuEvent *e) {
 
 void Inner::clearSelection() {
 	if (_selected >= 0) {
+		Ui::Tooltip::Hide();
 		ClickHandler::clearActive(_mosaic.itemAt(_selected));
 		setCursor(style::cur_default);
 	}
@@ -437,10 +454,14 @@ void Inner::clearHeavyData() {
 
 void Inner::inlineBotChanged() {
 	refreshInlineRows(nullptr, nullptr, nullptr, true);
+	checkRestrictedPeer();
 }
 
 void Inner::clearInlineRows(bool resultsDeleted) {
 	if (resultsDeleted) {
+		if (_selected >= 0) {
+			Ui::Tooltip::Hide();
+		}
 		_selected = _pressed = -1;
 	} else {
 		clearSelection();
@@ -692,7 +713,7 @@ void Inner::updateSelected() {
 		setCursor(link ? style::cur_pointer : style::cur_default);
 		Ui::Tooltip::Hide();
 	}
-	if (link) {
+	if (link && _pressed < 0 && !_previewShown) {
 		Ui::Tooltip::Show(1000, this);
 	}
 }

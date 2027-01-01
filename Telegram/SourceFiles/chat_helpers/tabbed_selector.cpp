@@ -15,7 +15,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/stickers/data_custom_emoji.h" // AllowEmojiWithoutPremium.
 #include "data/stickers/data_stickers.h"
 #include "data/data_changes.h"
-#include "data/data_channel.h"
 #include "data/data_emoji_statuses.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
@@ -24,12 +23,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session_settings.h"
 #include "mainwindow.h"
 #include "menu/menu_send.h"
-#include "storage/localstorage.h"
 #include "ui/controls/swipe_handler.h"
 #include "ui/controls/tabbed_search.h"
 #include "ui/image/image_prepare.h"
 #include "ui/layers/box_content.h"
-#include "ui/text/text_utilities.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/discrete_sliders.h"
 #include "ui/widgets/labels.h"
@@ -409,6 +406,8 @@ TabbedSelector::TabbedSelector(
 	} else if (_mode == Mode::StickersOnly || _mode == Mode::ChatIntro) {
 		tabs.reserve(1);
 		tabs.push_back(createTab(SelectorTab::Stickers, 0));
+	} else if (_mode == Mode::GifsOnly) {
+		tabs.push_back(createTab(SelectorTab::Gifs, 0));
 	} else if (_mode == Mode::StickersAndGifs) {
 		tabs.reserve(2);
 		tabs.push_back(createTab(SelectorTab::Stickers, 0));
@@ -425,13 +424,7 @@ TabbedSelector::TabbedSelector(
 }())
 , _currentTabType(full()
 	? session().settings().selectorTab()
-	: (mediaEditor()
-		|| _mode == Mode::StoriesEditor
-		|| _mode == Mode::StickersOnly
-		|| _mode == Mode::StickersAndGifs
-		|| _mode == Mode::ChatIntro)
-	? SelectorTab::Stickers
-	: SelectorTab::Emoji)
+	: _tabs.front().type())
 , _hasEmojiTab(ranges::contains(_tabs, SelectorTab::Emoji, &Tab::type))
 , _hasStickersTab(ranges::contains(_tabs, SelectorTab::Stickers, &Tab::type))
 , _hasGifsTab(ranges::contains(_tabs, SelectorTab::Gifs, &Tab::type))
@@ -704,6 +697,7 @@ TabbedSelector::Tab TabbedSelector::createTab(SelectorTab type, int index) {
 						? session().user().get()
 						: nullptr,
 					.chooseBeforeLoad = story,
+					.onlyRemoteGifs = (_mode == Mode::GifsOnly),
 				});
 		}
 		case SelectorTab::Masks: {
@@ -1037,7 +1031,7 @@ int TabbedSelector::marginTop() const {
 }
 
 int TabbedSelector::scrollTop() const {
-	return tabbed()
+	return (tabbed() || _mode == Mode::GifsOnly)
 		? marginTop()
 		: (_dropDown && !_noFooter)
 		? _st.footer
@@ -1173,7 +1167,10 @@ void TabbedSelector::setCurrentPeer(PeerData *peer) {
 	if (hasGifsTab()) {
 		gifs()->setInlineQueryPeer(peer);
 	}
-	_currentPeer = peer;
+	if (_currentPeer != peer) {
+		_currentPeer = peer;
+		_restrictedLabelKey = QString();
+	}
 	checkRestrictedPeer();
 	if (hasEmojiTab()) {
 		emoji()->showMegagroupSet(peer ? peer->asMegagroup() : nullptr);
@@ -1216,42 +1213,43 @@ void TabbedSelector::setMarkedCustomPainter(
 }
 
 void TabbedSelector::checkRestrictedPeer() {
-	if (_currentPeer) {
-		const auto error = (_currentTabType == SelectorTab::Stickers)
-			? Data::RestrictionError(
-				_currentPeer,
-				ChatRestriction::SendStickers)
-			: (_currentTabType == SelectorTab::Gifs)
-			? Data::RestrictionError(
-				_currentPeer,
-				ChatRestriction::SendGifs)
-			: (_currentTabType == SelectorTab::Emoji && _mode == Mode::Full)
-			? ((true || Data::RestrictionError(
-				_currentPeer, // We don't allow input if texts are forbidden.
-				ChatRestriction::SendInline))
-				? Data::RestrictionError(
-					_currentPeer,
-					ChatRestriction::SendOther)
-				: Data::SendError())
-			: Data::SendError();
-		const auto changed = (_restrictedLabelKey != error.text);
+	if (const auto peer = _currentPeer) {
+		const auto compute = [=] {
+			return (_currentTabType == SelectorTab::Stickers)
+				? Data::RestrictionError(peer, ChatRestriction::SendStickers)
+				: (_currentTabType == SelectorTab::Gifs)
+				? Data::RestrictionError(peer, ChatRestriction::SendGifs)
+				: (_currentTabType == SelectorTab::Emoji
+					&& _mode == Mode::Full)
+				? ((true || Data::RestrictionError(
+					peer, // We don't allow input if texts are forbidden.
+					ChatRestriction::SendInline))
+					? Data::RestrictionError(peer, ChatRestriction::SendOther)
+					: Data::SendError())
+				: Data::SendError();
+		};
+		const auto error = compute();
+		const auto shown = (_restrictedLabel != nullptr);
+		const auto changed = (_restrictedLabelKey != error.text)
+			|| (shown != bool(error));
 		if (!changed) {
 			return;
 		}
 		_restrictedLabelKey = error.text;
 		if (error) {
 			const auto show = _show;
-			const auto peer = _currentPeer;
 			_restrictedLabel.create(
 				this,
 				rpl::single(error.boostsToLift
 					? tr::link(error.text)
 					: TextWithEntities{ error.text }),
 				st::stickersRestrictedLabel);
-			const auto lifting = error.boostsToLift;
 			_restrictedLabel->setClickHandlerFilter([=](auto...) {
-				const auto window = show->resolveWindow();
-				window->resolveBoostState(peer->asChannel(), lifting);
+				const auto lifting = compute().boostsToLift;
+				const auto window = lifting ? show->resolveWindow() : nullptr;
+				if (window) {
+					window->resolveBoostState(peer->asChannel(), lifting);
+				}
 				return false;
 			});
 			_restrictedLabel->show();
@@ -1635,7 +1633,7 @@ void TabbedSelector::Inner::preventHideWithBox(
 }
 
 void TabbedSelector::Inner::paintEmptySearchResults(
-		Painter &p,
+		QPainter &p,
 		const style::icon &icon,
 		const QString &text,
 		bool skipIcon) const {
@@ -1653,7 +1651,8 @@ void TabbedSelector::Inner::paintEmptySearchResults(
 		height() - 2 * st::normalFont->height);
 	p.setFont(st::normalFont);
 	p.setPen(_st.tabs.labelFg);
-	p.drawTextLeft(
+	Ui::DrawTextLeft(
+		p,
 		(width() - textWidth) / 2,
 		textTop,
 		width(),

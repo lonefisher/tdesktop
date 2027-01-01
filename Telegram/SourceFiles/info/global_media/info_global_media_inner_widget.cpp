@@ -10,7 +10,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/painter.h"
 #include "ui/restricted_search_status.h"
 
-#include "info/global_media/info_global_media_provider.h"
 #include "info/global_media/info_global_media_widget.h"
 #include "info/media/info_media_empty_widget.h"
 #include "info/media/info_media_list_widget.h"
@@ -246,7 +245,7 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 	if (!_restrictedSearchProgress.barVisible() || width() <= 0) {
 		return;
 	}
-	auto p = Painter(this);
+	auto p = QPainter(this);
 	const auto line = st::infoRestrictedSearchProgress;
 	const auto top = (_status && _status->isVisible())
 		? std::max(0, _status->y() + _status->height() - line)

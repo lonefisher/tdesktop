@@ -8,16 +8,19 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "base/timer.h"
+#include "base/weak_ptr.h"
 #include "data/data_messages.h"
 #include "data/data_report.h"
 #include "history/view/history_view_corner_buttons.h"
 #include "history/view/history_view_list_widget.h"
+#include "history/history_drag_area.h"
 #include "history/history_item_helpers.h"
 #include "history/history_view_top_toast.h"
 #include "ui/controls/swipe_handler_data.h"
 #include "window/section_memento.h"
 #include "window/section_widget.h"
 
+class QPainter;
 class History;
 class BotKeyboard;
 enum class SendMediaType;
@@ -31,7 +34,8 @@ namespace Api {
 struct MessageToSend;
 struct SendOptions;
 struct SendAction;
-struct VideoCoverEdit;
+struct MediaEdit;
+struct ReadMetricTag;
 } // namespace Api
 
 namespace Storage {
@@ -64,6 +68,7 @@ namespace Data {
 class RepliesList;
 class ForumTopic;
 struct DrawToReplyRequest;
+struct HistoryHeldMessages;
 } // namespace Data
 
 class SendFilesBox;
@@ -126,6 +131,7 @@ public:
 	}
 	Dialogs::RowDescriptor activeChat() const override;
 	bool preventsClose(Fn<void()> &&continueCallback) const override;
+	[[nodiscard]] bool preventsLock(Fn<void()> &&continueCallback) const;
 
 	bool hasTopBarShadow() const override {
 		return true;
@@ -156,7 +162,7 @@ public:
 
 	bool confirmSendingFiles(const QStringList &files) override;
 	bool confirmSendingFiles(not_null<const QMimeData*> data) override;
-	void insertTextAtCursor(const QString &text) override;
+	bool insertTextAtCursor(const QString &text) override;
 	bool notify_switchInlineBotButtonReceived(
 		const QString &query,
 		UserData *samePeerBot,
@@ -244,17 +250,19 @@ public:
 		FullMsgId context,
 		bool showInMediaView) override;
 	void listPaintEmpty(
-		Painter &p,
+		QPainter &p,
 		const Ui::ChatPaintContext &context) override;
 	QString listElementAuthorRank(not_null<const Element*> view) override;
 	bool listElementHideTopicButton(not_null<const Element*> view) override;
 	History *listTranslateHistory() override;
 	void listAddTranslatedItems(
 		not_null<TranslateTracker*> tracker) override;
+	Api::ReadMetricTag listReadMetricTag(not_null<HistoryItem*> item) override;
 	Ui::ChatPaintContext listPreparePaintContext(
 		Ui::ChatPaintContextArgs &&args) override;
 	base::unique_qptr<Ui::PopupMenu> listFillSenderUserpicMenu(
 		PeerId userpicPeerId) override;
+	PreviewDestination listSendDestination() override;
 	Ui::ElasticScroll *listScrollArea() const override;
 	bool listShowForumThreadBars() const override;
 
@@ -284,6 +292,7 @@ private:
 
 	void resizeEvent(QResizeEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;
+	void mousePressEvent(QMouseEvent *e) override;
 	[[nodiscard]] bool contentOverlapped(const QRect &globalRect) override;
 
 	void showAnimatedHook(
@@ -295,7 +304,8 @@ private:
 	[[nodiscard]] bool checkSendPayment(
 		int messagesCount,
 		Api::SendOptions options,
-		Fn<void(int)> withPaymentApproved);
+		Fn<void(int)> withPaymentApproved,
+		Fn<void(int)> resendDisplaced = nullptr);
 
 	void markLoaded();
 	void requestSponsoredMessages();
@@ -333,8 +343,11 @@ private:
 	void updateInnerVisibleArea();
 	void updateControlsGeometry();
 	void updateAdaptiveLayout();
+	void refreshBottomShadow();
 	void saveHistoryScrollState(const ListMemento &state);
 	void saveState(not_null<ChatMemento*> memento);
+	void setNewsPost(FullMsgId id);
+	void cancelNewsReconcile();
 	void restoreState(not_null<ChatMemento*> memento);
 	void setReplies(std::shared_ptr<Data::RepliesList> replies);
 	void refreshReplies();
@@ -346,7 +359,8 @@ private:
 	void showAtPosition(
 		Data::MessagePosition position,
 		FullMsgId originItemId,
-		const Window::SectionShow &params);
+		const Window::SectionShow &params,
+		std::optional<TimeId> videoTimestamp = std::nullopt);
 	void finishSending(const Api::SendOptions &options);
 	void setupSendingLanding();
 	[[nodiscard]] bool showsSendingItem(not_null<HistoryItem*> item) const;
@@ -366,6 +380,8 @@ private:
 
 	void searchRequested();
 	void searchInTopic();
+	void closeModesHidingComposer();
+	[[nodiscard]] bool closeModesHidingReply();
 	void updatePinnedVisibility();
 
 	void confirmDeleteSelected();
@@ -374,16 +390,19 @@ private:
 	void setPinnedVisibility(bool shown);
 
 	[[nodiscard]] Api::SendAction prepareSendAction(
-		Api::SendOptions options) const;
+		Api::SendOptions options,
+		std::optional<FullReplyTo> reply = std::nullopt) const;
 	void sendTextWithTags(
 		TextWithTags textWithTags,
 		bool useCurrentWebPageDraft,
 		Api::SendOptions options,
-		Fn<void()> done);
+		Fn<void()> done,
+		bool fromField = false);
 	void sendReplyToForward(Api::SendOptions options);
 	void sendRichDraft(
 		std::shared_ptr<const Iv::RichPage> page,
-		Api::SendOptions options);
+		Api::SendOptions options,
+		std::optional<TextWithEntities> summary = std::nullopt);
 	void sendRichDraftWithoutFormatting(
 		std::shared_ptr<const Iv::RichPage> page,
 		Api::SendOptions options);
@@ -398,8 +417,7 @@ private:
 		not_null<HistoryItem*> item,
 		Api::SendOptions options,
 		mtpRequestId *const saveEditMsgRequestId,
-		bool spoilered,
-		Api::VideoCoverEdit videoCover);
+		Api::MediaEdit mediaEdit);
 	void chooseAttach(std::optional<bool> overrideSendImagesAsPhotos);
 	[[nodiscard]] SendMenu::Details sendMenuDetails() const override;
 	bool processChosenSticker(ChatHelpers::FileChosen &&chosen) override;
@@ -408,7 +426,8 @@ private:
 	[[nodiscard]] MsgId resolveTopicRootId(const FullReplyTo &replyTo) const;
 	[[nodiscard]] MsgId resolvedTopicRootId() const;
 	[[nodiscard]] Data::ForumTopic *resolvedTopic();
-	[[nodiscard]] bool monoforumReplyMissing() const;
+	[[nodiscard]] bool monoforumReplyMissing(
+		std::optional<FullReplyTo> reply = std::nullopt) const;
 	[[nodiscard]] bool monoforumReplyRequired() const;
 	void refreshCanSendMessages();
 	void refreshResolvedTopicRootState();
@@ -419,6 +438,7 @@ private:
 		SuggestOptions suggest,
 		SuggestMode suggestMode);
 	bool cancelSuggestPost();
+	[[nodiscard]] QRect suggestOptionsBarRect() const;
 	[[nodiscard]] bool realReplyOrEditActive() const;
 	[[nodiscard]] FullMsgId keyboardSourceId() const;
 	[[nodiscard]] HistoryItem *keyboardSourceItem() const;
@@ -443,13 +463,10 @@ private:
 	void setRepliesKeyboardState(MsgId id);
 	void updateBotKeyboard(History *h = nullptr, bool force = false);
 	void toggleBotKeyboard(bool manual = true);
-	void maybeUpdateLastKeyboardFromSlice(
-		const Data::MessagesSlice &slice,
-		bool force = false);
+	void maybeUpdateLastKeyboardFromSlice(const Data::MessagesSlice &slice);
 	void botCallbackSent(not_null<HistoryItem*> item);
 	[[nodiscard]] bool kbWasHidden() const;
 	[[nodiscard]] bool lastForceReplyReplied(const FullMsgId &replyTo) const;
-	[[nodiscard]] bool lastForceReplyReplied() const;
 	bool cancelReply(bool lastKeyboardUsed = false);
 	void sendBotCommand(
 		Bot::SendCommandRequest request,
@@ -483,17 +500,18 @@ private:
 		const QString &insertTextOnCancel);
 	bool confirmSendingFiles(
 		Ui::PreparedList &&list,
-		const QString &insertTextOnCancel = QString());
+		const QString &insertTextOnCancel = QString(),
+		const TextWithTags *caption = nullptr);
 	bool confirmSendingFiles(
 		not_null<const QMimeData*> data,
 		std::optional<bool> overrideSendImagesAsPhotos,
 		const QString &insertTextOnCancel = QString());
 	bool showSendingFilesError(const Ui::PreparedList &list) const;
-	bool showSendingFilesError(const Ui::PreparedBundle &bundle) const;
 
 	void sendingFilesConfirmed(
 		std::shared_ptr<Ui::PreparedBundle> bundle,
-		Api::SendOptions options);
+		Api::SendOptions options,
+		FullReplyTo reply);
 
 	bool sendExistingDocument(
 		not_null<DocumentData*> document,
@@ -523,7 +541,7 @@ private:
 		Fn<void()> hiddenCallback);
 	void updateControlsVisibility();
 	void unblockUser();
-	void sendBotStartCommand();
+	void sendBotStartCommand(bool commandOnly = false);
 	bool clearMaybeSendStart();
 	void checkMaybeSendBotStart();
 	void joinChannelAction();
@@ -570,6 +588,7 @@ private:
 	QPointer<ListWidget> _inner;
 	object_ptr<TopBarWidget> _topBar;
 	object_ptr<Ui::PlainShadow> _topBarShadow;
+	base::unique_qptr<Ui::PlainShadow> _bottomShadow;
 	object_ptr<Ui::InnerDropdown> _membersDropdown = { nullptr };
 	base::Timer _membersDropdownShowTimer;
 	std::unique_ptr<HistoryView::PaidReactionToast> _paidReactionToast;
@@ -580,10 +599,11 @@ private:
 	rpl::variable<bool> _botKeyboardHideToggleShown = false;
 	rpl::variable<bool> _botCommandStartExtraGuard = true;
 	rpl::variable<QString> _botKeyboardPlaceholder;
-	std::unique_ptr<ComposeControls> _composeControls;
 	std::unique_ptr<SuggestOptionsBar> _suggestOptions;
+	std::unique_ptr<ComposeControls> _composeControls;
 	std::unique_ptr<ComposeSearch> _composeSearch;
 	std::unique_ptr<HistoryView::BottomControls> _bottom;
+	DragArea::Areas _attachDragAreas;
 	std::unique_ptr<HistoryView::AboutView> _aboutView;
 	std::unique_ptr<EmptyPainter> _emptyPainter;
 	std::unique_ptr<SubsectionTabs> _subsectionTabs;
@@ -610,6 +630,7 @@ private:
 	InfoTooltip _topToast;
 
 	FullMsgId _lastShownAt;
+	std::shared_ptr<Data::HistoryHeldMessages> _newsHeld;
 	HistoryView::CornerButtons _cornerButtons;
 	std::unique_ptr<Controls::StashManager> _stash;
 	QPointer<SendFilesBox> _sendFilesBox;
@@ -622,6 +643,8 @@ private:
 	Ui::Controls::SwipeBackResult _swipeBackData;
 
 	SendPaymentHelper _sendPayment;
+	base::has_weak_ptr _editPaymentGuard;
+	base::has_weak_ptr _textSendGuard;
 
 	int _lastScrollTop = 0;
 	int _scrollTopDelta = 0;
@@ -647,13 +670,6 @@ public:
 		ChatViewId id,
 		MsgId highlightId = 0,
 		MessageHighlightId highlight = {});
-
-	struct Comments {
-	};
-	explicit ChatMemento(
-		Comments,
-		not_null<HistoryItem*> commentsItem,
-		MsgId commentId = 0);
 
 	void setReadInformation(
 		MsgId inboxReadTillId,
@@ -700,6 +716,18 @@ public:
 	[[nodiscard]] bool silentMissingMessage() const {
 		return _silentMissingMessage;
 	}
+	void setFromNews(bool fromNews) {
+		_fromNews = fromNews;
+	}
+	[[nodiscard]] bool fromNews() const {
+		return _fromNews;
+	}
+	void setVideoTimestamp(std::optional<TimeId> timestamp) {
+		_videoTimestamp = timestamp;
+	}
+	[[nodiscard]] std::optional<TimeId> videoTimestamp() const {
+		return _videoTimestamp;
+	}
 
 	Data::ForumTopic *topicForRemoveRequests() const override;
 	Data::SavedSublist *sublistForRemoveRequests() const override;
@@ -733,10 +761,12 @@ private:
 	std::shared_ptr<Data::RepliesList> _replies;
 	QVector<FullMsgId> _replyReturns;
 	FullMsgId _originId;
+	std::optional<TimeId> _videoTimestamp;
 	bool _silentMissingMessage = false;
 	bool _activateChooseForReport = false;
 	bool _sendBotStart = false;
 	bool _maybeSendBotStart = false;
+	bool _fromNews = false;
 
 	rpl::lifetime _lifetime;
 

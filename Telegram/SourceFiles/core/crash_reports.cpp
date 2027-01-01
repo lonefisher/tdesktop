@@ -7,15 +7,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "core/crash_reports.h"
 
-#include "core/version.h"
-#include "platform/platform_specific.h"
 #include "base/platform/base_platform_info.h"
 #include "core/launcher.h"
+#include "core/version.h"
+#include "platform/platform_specific.h"
 
-#include <iterator>
 #include <signal.h>
-#include <new>
-#include <mutex>
 
 #ifndef TDESKTOP_DISABLE_CRASH_REPORTS
 #ifdef Q_OS_WIN
@@ -497,12 +494,21 @@ Status Restart() {
 		return Started;
 	}
 
-	LOG(("FATAL: Could not open '%1' for writing!").arg(ReportPath));
+	LOG((OpenError()));
 
 	return CantOpen;
 #else // !TDESKTOP_DISABLE_CRASH_REPORTS
 	return Started;
 #endif // else for !TDESKTOP_DISABLE_CRASH_REPORTS
+}
+
+QString OpenError() {
+#ifndef TDESKTOP_DISABLE_CRASH_REPORTS
+	if (!ReportPath.isEmpty() && !ReportFile) {
+		return u"FATAL: Could not open '%1' for writing!"_q.arg(ReportPath);
+	}
+#endif
+	return {};
 }
 
 void Finish() {

@@ -43,7 +43,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/effects/ripple_animation.h"
 #include "ui/effects/upload_progress_overlay.h"
 #include "ui/layers/generic_box.h"
-#include "ui/text/text_utilities.h"
 #include "ui/widgets/menu/menu_action.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/empty_userpic.h"
@@ -87,17 +86,18 @@ void CameraBox(
 		box->closeBox();
 		return;
 	}
+	const auto close = crl::guard(box, [=] { box->closeBox(); });
 	track->stateValue(
 	) | rpl::on_next([=](const VideoState &state) {
 		if (state == VideoState::Inactive) {
-			box->closeBox();
+			crl::on_main(close);
 		}
 	}, box->lifetime());
 
 	auto done = [=, done = std::move(doneCallback)]() mutable {
 		using namespace Editor;
 		auto callback = [=, done = std::move(done)](QImage &&image) {
-			box->closeBox();
+			close();
 			done(std::move(image));
 		};
 		const auto useForumShape = forceForumShape
@@ -128,7 +128,7 @@ QPixmap CreateSquarePixmap(int width, Callback &&paintCallback) {
 	image.setDevicePixelRatio(style::DevicePixelRatio());
 	image.fill(Qt::transparent);
 	{
-		Painter p(&image);
+		auto p = QPainter(&image);
 		paintCallback(p);
 	}
 	return Ui::PixmapFromImage(std::move(image));
@@ -317,16 +317,20 @@ void UserpicButton::choosePhotoLocally() {
 		}
 	}
 	const auto callback = [=](ChosenType type) {
-		return [=](QImage &&image) {
+		return crl::guard(this, [=](QImage &&image) {
+			++_photoGeneration;
 			_chosenImages.fire({ std::move(image), type });
-		};
+		});
 	};
 	const auto mediaCallback = [=](ChosenType type) {
-		return [=](Editor::ProfileMedia &&media) {
+		return crl::guard(this, [=](Editor::ProfileMedia &&media) {
+			if (!media.video) {
+				++_photoGeneration;
+			}
 			auto chosen = ChosenImage{ std::move(media.image), type };
 			chosen.video = std::move(media.video);
 			_chosenImages.fire(std::move(chosen));
-		};
+		});
 	};
 	const auto editorData = [=](ChosenType type) {
 		const auto user = _peer ? _peer->asUser() : nullptr;
@@ -372,6 +376,7 @@ void UserpicButton::choosePhotoLocally() {
 						this,
 						_window,
 						editorData(type),
+						&_photoGeneration,
 						mediaCallback(type));
 				} else {
 					PrepareProfilePhotoFromFile(
@@ -388,6 +393,7 @@ void UserpicButton::choosePhotoLocally() {
 			return;
 		}
 		const auto done = [=](UserpicBuilder::Result data) {
+			++_photoGeneration;
 			auto result = ChosenImage{ base::take(data.image), type };
 			result.markup.documentId = data.id;
 			result.markup.colors = base::take(data.colors);
@@ -399,7 +405,7 @@ void UserpicButton::choosePhotoLocally() {
 			_controller->session().api().peerPhoto().emojiListValue(user
 				? Api::PeerPhoto::EmojiListType::Profile
 				: Api::PeerPhoto::EmojiListType::Group),
-			done,
+			crl::guard(this, done),
 			useForumShape());
 	};
 	const auto addFromClipboard = [=](ChosenType type, tr::phrase<> text) {
@@ -504,22 +510,21 @@ auto UserpicButton::makeResetToOriginalAction(not_null<UserData*> user)
 	auto item = base::make_unique_q<Menu::Action>(
 		_menu->menu(),
 		_menu->st().menu,
-		Menu::CreateAction(
-			_menu.get(),
-			tr::lng_profile_photo_reset(tr::now),
-			[=] {
-				_controller->show(Ui::MakeConfirmBox({
-					.text = tr::lng_profile_photo_reset_sure(
-						tr::now,
-						lt_user,
-						user->shortName()),
-					.confirmed = [user](Fn<void()> close) {
-						user->session().api().peerPhoto().clearPersonal(user);
-						close();
-					},
-					.confirmText = tr::lng_profile_photo_reset_button(tr::now),
-				}));
-			}),
+		tr::lng_profile_photo_reset(tr::now),
+		[=] {
+			auto box = Ui::MakeConfirmBox({
+				.text = tr::lng_profile_photo_reset_sure(
+					tr::now,
+					lt_user,
+					user->shortName()),
+				.confirmed = [user](Fn<void()> close) {
+					user->session().api().peerPhoto().clearPersonal(user);
+					close();
+				},
+				.confirmText = tr::lng_profile_photo_reset_button(tr::now),
+			});
+			_controller->show(std::move(box));
+		},
 		nullptr,
 		nullptr);
 	const auto icon = CreateChild<UserpicButton>(
@@ -613,7 +618,7 @@ void UserpicButton::setupPeerViewers() {
 }
 
 void UserpicButton::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	auto p = QPainter(this);
 
 	if (!_waiting && _notShownYet) {
 		_notShownYet = false;
@@ -654,7 +659,7 @@ void UserpicButton::paintEvent(QPaintEvent *e) {
 			_st.photoSize);
 	} else {
 		if (_a_appearance.animating()) {
-			p.drawPixmapLeft(photoPosition, width(), _oldUserpic);
+			Ui::DrawPixmapLeft(p, photoPosition, width(), _oldUserpic);
 			p.setOpacity(_a_appearance.value(1.));
 		}
 		paintUserpicFrame(p, photoPosition);
@@ -736,7 +741,7 @@ void UserpicButton::paintEvent(QPaintEvent *e) {
 	}
 }
 
-void UserpicButton::paintUserpicFrame(Painter &p, QPoint photoPosition) {
+void UserpicButton::paintUserpicFrame(QPainter &p, QPoint photoPosition) {
 	checkStreamedIsStarted();
 	if (_streamed
 		&& _streamed->player().ready()
@@ -785,7 +790,7 @@ void UserpicButton::paintUserpicFrame(Painter &p, QPoint photoPosition) {
 			_streamed->markFrameShown();
 		}
 	} else {
-		p.drawPixmapLeft(photoPosition, width(), _userpic);
+		Ui::DrawPixmapLeft(p, photoPosition, width(), _userpic);
 	}
 }
 
@@ -876,6 +881,10 @@ bool UserpicButton::createStreamingObjects(not_null<PhotoData*> photo) {
 	_streamed = std::make_unique<Instance>(
 		photo->owner().streaming().sharedDocument(photo, origin),
 		nullptr);
+	if (!_streamed->valid()) {
+		clearStreaming();
+		return false;
+	}
 	_streamed->lockPlayer();
 	_streamed->player().updates(
 	) | rpl::on_next_error([=](Update &&update) {
@@ -885,10 +894,6 @@ bool UserpicButton::createStreamingObjects(not_null<PhotoData*> photo) {
 	}, _streamed->lifetime());
 	if (_streamed->ready()) {
 		streamingReady(base::duplicate(_streamed->info()));
-	}
-	if (!_streamed->valid()) {
-		clearStreaming();
-		return false;
 	}
 	return true;
 }
@@ -1159,7 +1164,7 @@ void UserpicButton::showCustom(QImage &&image) {
 					* Ui::ForumUserpicRadiusMultiplier()))
 			: Images::Circle(std::move(small)));
 	} else {
-		_userpic = CreateSquarePixmap(_st.photoSize, [&](Painter &p) {
+		_userpic = CreateSquarePixmap(_st.photoSize, [&](QPainter &p) {
 			fillShape(p, CreateDefaultGradientBrush(_st.photoSize));
 		});
 	}
@@ -1195,15 +1200,15 @@ void UserpicButton::showSource(Source source) {
 }
 
 void UserpicButton::showUploadProgress() {
-	if (_uploadOverlay && _uploadOverlay->uploading()) {
-		return;
-	}
 	Expects(_peer != nullptr);
 
-	_uploadOverlay = std::make_unique<UploadProgressOverlay>(
-		this,
-		[=] { update(); });
-	_uploadOverlay->start();
+	if (_uploadOverlay && _uploadOverlay->uploading()) {
+		_uploadLifetime.destroy();
+	} else {
+		_uploadOverlay = std::make_unique<UploadProgressOverlay>(
+			[=] { update(); });
+		_uploadOverlay->start();
+	}
 
 	_peer->session().api().peerPhoto().subscribeToUpload(
 		_peer,
@@ -1212,15 +1217,18 @@ void UserpicButton::showUploadProgress() {
 			.progress = [=](float64 value) {
 				_uploadOverlay->setProgress(value);
 			},
-			.done = [=] {
+			.done = [=](bool sameUpload) {
+				_uploadLifetime.destroy();
 				_uploadOverlay->stop([=] {
-					_uploadLifetime.destroy();
 					_uploadOverlay = nullptr;
+					if (!sameUpload && _source == Source::Custom) {
+						showSource(Source::PeerPhoto);
+					}
 				});
 			},
 			.failed = [=] {
+				_uploadLifetime.destroy();
 				_uploadOverlay->fail([=] {
-					_uploadLifetime.destroy();
 					_uploadOverlay = nullptr;
 					showSource(Source::PeerPhoto);
 				});
@@ -1229,7 +1237,7 @@ void UserpicButton::showUploadProgress() {
 }
 
 void UserpicButton::fillShape(QPainter &p, QBrush brush) const {
-	PainterHighQualityEnabler hq(p);
+	auto hq = PainterHighQualityEnabler(p);
 	p.setPen(Qt::NoPen);
 	p.setBrush(brush);
 	const auto size = _st.photoSize;
@@ -1253,7 +1261,7 @@ void UserpicButton::prepareUserpicPixmap() {
 		: (_source == Source::NonPersonalPhoto
 			|| (_source == Source::NonPersonalIfHasPersonal
 				&& hasPersonalPhotoLocally()));
-	_userpic = CreateSquarePixmap(size, [&](Painter &p) {
+	_userpic = CreateSquarePixmap(size, [&](QPainter &p) {
 		if (_userpicHasImage) {
 			if (_showPeerUserpic) {
 				_peer->paintUserpic(p, _userpicView, {

@@ -9,12 +9,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "core/update_checker.h"
 #include "history/view/history_view_cursor_state.h"
+#include "history/view/history_view_element.h"
 #include "lang/lang_keys.h"
-#include "ui/chat/chat_style.h"
-#include "ui/effects/ripple_animation.h"
-#include "ui/painter.h"
 
 #include "styles/style_chat.h"
+
+#include <QtGui/QPainter>
 
 namespace HistoryView {
 namespace {
@@ -37,7 +37,7 @@ UnsupportedNotice::UnsupportedNotice(not_null<Element*> parent)
 }
 
 QSize UnsupportedNotice::countOptimalSize() {
-	const auto &margins = st::msgServiceMargin;
+	const auto margins = cardMargins();
 	const auto height = _card.resizeGetHeight(st::unsupportedNoticeMaxWidth);
 	return {
 		margins.left() + _card.width() + margins.right(),
@@ -46,7 +46,7 @@ QSize UnsupportedNotice::countOptimalSize() {
 }
 
 QSize UnsupportedNotice::countCurrentSize(int newWidth) {
-	const auto &margins = st::msgServiceMargin;
+	const auto margins = cardMargins();
 	accumulate_min(newWidth, maxWidth());
 	const auto available = std::max(
 		newWidth - margins.left() - margins.right(),
@@ -58,14 +58,18 @@ QSize UnsupportedNotice::countCurrentSize(int newWidth) {
 	};
 }
 
-void UnsupportedNotice::draw(Painter &p, const PaintContext &context) const {
-	const auto &margins = st::msgServiceMargin;
+void UnsupportedNotice::draw(QPainter &p, const PaintContext &context) const {
+	const auto margins = cardMargins();
 	const auto card = QRect(
 		margins.left(),
 		margins.top(),
 		_card.width(),
 		_card.height());
-	_card.paint(p, context, card, _ripple.get());
+	if (_parent->bubbleless()) {
+		_card.paintInBubble(p, context, card, _ripple.get());
+	} else {
+		_card.paint(p, context, card, _ripple.get());
+	}
 }
 
 TextState UnsupportedNotice::textState(
@@ -109,10 +113,15 @@ bool UnsupportedNotice::customInfoLayout() const {
 	return true;
 }
 
+QMargins UnsupportedNotice::cardMargins() const {
+	return _parent->bubbleless()
+		? _parent->bubblePadding()
+		: st::msgServiceMargin;
+}
+
 QRect UnsupportedNotice::buttonRect() const {
-	return _card.buttonRect().translated(
-		st::msgServiceMargin.left(),
-		st::msgServiceMargin.top());
+	const auto margins = cardMargins();
+	return _card.buttonRect().translated(margins.left(), margins.top());
 }
 
 } // namespace HistoryView

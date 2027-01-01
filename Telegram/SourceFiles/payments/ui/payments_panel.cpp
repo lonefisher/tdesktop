@@ -22,6 +22,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/separate_panel.h"
 #include "ui/wrap/fade_wrap.h"
 #include "ui/click_handler.h"
+#include "ui/webview_helpers.h"
 #include "webview/webview_embed.h"
 #include "webview/webview_interface.h"
 
@@ -71,6 +72,10 @@ Panel::Progress::Progress(QWidget *parent, Fn<QRect()> rect)
 
 not_null<QWidget*> Panel::widget() const {
 	return _widget.get();
+}
+
+rpl::producer<bool> Panel::screenshotProtectionValue() const {
+	return _screenshotProtection.value();
 }
 
 Panel::Panel(not_null<PanelDelegate*> delegate)
@@ -244,6 +249,7 @@ void Panel::showForm(
 		const RequestedInformation &current,
 		const PaymentMethodDetails &method,
 		const ShippingOptions &options) {
+	_screenshotProtection = false;
 	if (invoice
 		&& method.savedMethods.empty()
 		&& !method.native.supported) {
@@ -581,6 +587,7 @@ bool Panel::createWebview(const Webview::ThemeParams &params) {
 	if (!raw->widget()) {
 		return false;
 	}
+	MarkWebview(raw->widget());
 	QObject::connect(raw->widget(), &QObject::destroyed, [=] {
 		const auto parent = webviewParent.data();
 		if (!_webview
@@ -605,6 +612,7 @@ bool Panel::createWebview(const Webview::ThemeParams &params) {
 			view->setGeometry(geometry.marginsRemoved({ 0, 0, 0, footer }));
 		}
 	}, _webview->lifetime);
+	raw->widget()->show();
 
 	raw->setMessageHandler([=](const QJsonDocument &message) {
 		if (_webviewMode != WebviewMode::PaymentMethod) {
@@ -822,6 +830,11 @@ void Panel::showEditCard(
 	_weakEditCard = edit.get();
 	_widget->showInner(std::move(edit));
 	_widget->setBackAllowed(true);
+	_weakEditCard->sensitiveTextPresent(
+	) | rpl::on_next([=](bool sensitive) {
+		_screenshotProtection = sensitive && !_testMode;
+	}, _weakEditCard->lifetime());
+	_weakEditCard->lifetime().add([=] { _screenshotProtection = false; });
 	_weakEditCard->setFocusFast(field);
 	setupProgressGeometry();
 }

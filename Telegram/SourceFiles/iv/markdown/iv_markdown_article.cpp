@@ -30,6 +30,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_iv.h"
 #include "styles/style_widgets.h"
 
+#include <QtGui/QPainter>
 #include <algorithm>
 #include <limits>
 #include <map>
@@ -252,7 +253,7 @@ void HarvestCachedTextLeafs(
 				ListMarkerText(prepared),
 				st.body,
 				PlainTextMinResizeWidth(st.body),
-				false),
+				rtl),
 			&block->marker);
 	}
 
@@ -2011,16 +2012,19 @@ struct EdgeBlockIndices {
 
 [[nodiscard]] EdgeBlockIndices FindEdgeBlockIndices(
 		const std::vector<PreparedBlock> &blocks) {
-	auto result = EdgeBlockIndices();
-	for (auto i = 0, count = int(blocks.size()); i != count; ++i) {
-		if (!IsAnchorOnlyBlock(blocks[i])) {
-			if (result.first < 0) {
-				result.first = i;
-			}
-			result.last = i;
-		}
+	const auto count = int(blocks.size());
+	auto first = 0;
+	while (first != count && IsAnchorOnlyBlock(blocks[first])) {
+		++first;
 	}
-	return result;
+	if (first == count) {
+		return {};
+	}
+	auto last = count - 1;
+	while (IsAnchorOnlyBlock(blocks[last])) {
+		--last;
+	}
+	return { .first = first, .last = last };
 }
 
 [[nodiscard]] MarkdownArticleEdgeBlocks CollectEdgeBlocks(
@@ -3725,6 +3729,7 @@ public:
 	~Impl();
 
 	void setRenderer(std::shared_ptr<MathRenderer> renderer);
+	bool setStyle(const style::Markdown &st);
 
 	void setMediaBlockHost(MediaBlockHost *host);
 
@@ -3779,7 +3784,7 @@ public:
 
 	void setVisibleTopBottom(int visibleTop, int visibleBottom);
 
-	void paint(Painter &p, const MarkdownArticlePaintContext &context);
+	void paint(QPainter &p, const MarkdownArticlePaintContext &context);
 
 	[[nodiscard]] MarkdownArticleHitTestResult hitTest(
 		QPoint point,
@@ -4117,6 +4122,7 @@ private:
 
 	mutable MarkdownArticleContent _content;
 	style::Markdown _style;
+	const style::Markdown *_styleSource = nullptr;
 	std::vector<RenderedFormula> _formulaRenders;
 	std::shared_ptr<MathRenderer> _renderer;
 	std::shared_ptr<InlineFormulaObjectCache> _inlineFormulaObjects;
@@ -4186,6 +4192,7 @@ MarkdownArticle::Impl::Impl(
 	const style::Markdown &st,
 	std::shared_ptr<MathRenderer> renderer)
 : _style(st)
+, _styleSource(&st)
 , _renderer(std::move(renderer))
 , _inlineFormulaObjects(CreateInlineFormulaObjectCache(_renderer)) {
 	_style.code.font = _style.code.font->monospace();
@@ -4200,6 +4207,19 @@ void MarkdownArticle::Impl::setRenderer(std::shared_ptr<MathRenderer> renderer) 
 	SetInlineFormulaObjectCacheRenderer(_inlineFormulaObjects, _renderer);
 	invalidateRasterCache();
 	invalidateLayout();
+}
+
+bool MarkdownArticle::Impl::setStyle(const style::Markdown &st) {
+	if (_styleSource == &st) {
+		return false;
+	}
+	_styleSource = &st;
+	_style = st;
+	_style.code.font = _style.code.font->monospace();
+	_cachedTextLeafs.entries.clear();
+	invalidateRasterCache();
+	invalidateLayout(false);
+	return true;
 }
 
 void MarkdownArticle::Impl::setMediaBlockHost(MediaBlockHost *host) {
@@ -4597,7 +4617,7 @@ void MarkdownArticle::Impl::setVisibleTopBottom(int visibleTop, int visibleBotto
 }
 
 void MarkdownArticle::Impl::paint(
-		Painter &p,
+		QPainter &p,
 		const MarkdownArticlePaintContext &context) {
 	const auto &st = layoutStyle();
 	auto local = context;
@@ -4638,8 +4658,8 @@ void MarkdownArticle::Impl::paint(
 	} else if (!_revealLineCounts.counts.empty()) {
 		_revealLineCounts = {};
 	}
-	const auto &previousTextPalette = p.textPalette();
-	p.setTextPalette(textPalette);
+	local.textPalette = &textPalette;
+	_blocksPainted = true; // painting may relayout, keep these blocks alive
 	PaintBlocks(
 		p,
 		_blocks,
@@ -4650,9 +4670,7 @@ void MarkdownArticle::Impl::paint(
 		std::max(_width, 1),
 		st,
 		local);
-	p.setTextPalette(previousTextPalette);
 	_retainedBlocks.clear();
-	_blocksPainted = true;
 }
 
 MarkdownArticleHitTestResult MarkdownArticle::Impl::hitTestSegments(
@@ -5377,7 +5395,29 @@ std::vector<RichPage::Block> MarkdownArticle::Impl::richPageSliceForSelection(
 	return RichPageBlocksForSelectedSegments(
 		*_content.richPage,
 		_segments,
-		selection);
+		selection,
+		[&](
+				const PreparedEditLeafSource &source,
+				MarkdownArticleSelectionPosition position,
+				MarkdownArticleTextEdge edge)
+		-> std::optional<MarkdownArticleLeafPoint> {
+			const auto segment = FindSegment(&_segments, position.segment);
+			const auto &modifications = segment->leaf->modifications();
+			const auto shifted = !modifications.empty()
+				&& (modifications.front().position < SegmentLength(*segment));
+			if (_content.editMode
+				|| (_content.linkSplices.empty() && !shifted)) {
+				return MarkdownArticleLeafPoint{
+					.leaf = source,
+					.position = position.offset,
+				};
+			}
+			return LeafPointForDisplay(
+				quoteLeaf(source, position.segment),
+				source,
+				position.offset,
+				edge);
+		});
 }
 
 bool MarkdownArticle::Impl::richPageRtl() const {
@@ -5764,11 +5804,15 @@ void MarkdownArticle::Impl::refreshMediaBlockHosts() {
 void MarkdownArticle::Impl::refreshMediaBlockBubbleRounding() {
 	for (const auto &[id, block] : _mediaBlocks) {
 		if (block) {
-			block->setBubbleRounding(Ui::BubbleRounding());
+			block->setBubbleRounding(_bubbleEdges.standalone
+				? _bubbleEdges.corners
+				: Ui::BubbleRounding());
 		}
 	}
 	const auto &prepared = _content.blocks.blocks;
-	if (_blocks.empty() || (_blocks.size() != prepared.size())) {
+	if (_bubbleEdges.standalone
+		|| _blocks.empty()
+		|| (_blocks.size() != prepared.size())) {
 		return;
 	}
 	const auto apply = [&](int index, bool top) {
@@ -6949,6 +6993,10 @@ void MarkdownArticle::setRenderer(std::shared_ptr<MathRenderer> renderer) {
 	_impl->setRenderer(std::move(renderer));
 }
 
+bool MarkdownArticle::setStyle(const style::Markdown &st) {
+	return _impl->setStyle(st);
+}
+
 void MarkdownArticle::setMediaBlockHost(MediaBlockHost *host) {
 	_impl->setMediaBlockHost(host);
 }
@@ -7072,7 +7120,7 @@ void MarkdownArticle::setVisibleTopBottom(int visibleTop, int visibleBottom) {
 }
 
 void MarkdownArticle::paint(
-		Painter &p,
+		QPainter &p,
 		const MarkdownArticlePaintContext &context) const {
 	_impl->paint(p, context);
 }
@@ -7265,7 +7313,9 @@ std::optional<MarkdownArticleLeafPoint> MarkdownArticle::leafPointForDisplay(
 		return std::nullopt;
 	}
 	const auto leaf = _impl->quoteLeaf(*source, segmentIndex);
-	return LeafPointForDisplay(leaf, *source, offset, edge);
+	return IsQuotableNativeContent(*leaf.content)
+		? LeafPointForDisplay(leaf, *source, offset, edge)
+		: std::nullopt;
 }
 
 int MarkdownArticle::groupedCaptionSegment(int segmentIndex) const {

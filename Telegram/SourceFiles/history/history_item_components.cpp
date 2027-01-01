@@ -18,10 +18,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/business/data_shortcut_messages.h"
 #include "data/components/scheduled_messages.h"
 #include "data/stickers/data_custom_emoji.h"
-#include "data/data_channel.h"
 #include "data/data_document.h"
 #include "data/data_file_click_handler.h"
-#include "data/data_file_origin.h"
 #include "data/data_media_types.h"
 #include "data/data_session.h"
 #include "data/data_session.h"
@@ -33,28 +31,24 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/history_view_message.h" // FromNameFg.
 #include "history/view/history_view_service_message.h"
 #include "history/view/history_view_transcribe_button.h"
+#include "history/view/history_view_visit_actions.h"
 #include "history/history.h"
 #include "history/history_item.h"
 #include "history/history_item_helpers.h"
 #include "iv/iv_rich_page.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
-#include "media/audio/media_audio.h"
 #include "media/player/media_player_float.h"
 #include "media/player/media_player_instance.h"
 #include "support/support_helper.h"
 #include "ui/chat/chat_style.h"
 #include "ui/chat/chat_theme.h"
 #include "ui/effects/ripple_animation.h"
-#include "ui/effects/spoiler_mess.h"
 #include "ui/effects/voice_once_particles.h"
-#include "ui/image/image.h"
 #include "ui/paint/blobs.h"
 #include "ui/text/format_values.h"
 #include "ui/text/text_options.h"
 #include "ui/text/text_utilities.h"
-#include "ui/toast/toast.h"
-#include "ui/painter.h"
 #include "ui/power_saving.h"
 #include "ui/rect.h"
 #include "window/window_session_controller.h"
@@ -64,6 +58,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_dialogs.h" // dialogsMiniReplyStory.
 #include "styles/style_widgets.h"
 
+#include <QtGui/QPainter>
 #include <QtGui/QGuiApplication>
 
 namespace {
@@ -270,7 +265,7 @@ ClickHandlerPtr HiddenSenderInfo::ForwardClickHandler() {
 }
 
 bool HiddenSenderInfo::paintCustomUserpic(
-		Painter &p,
+		QPainter &p,
 		Ui::PeerUserpicView &view,
 		int x,
 		int y,
@@ -411,16 +406,19 @@ void HistoryMessageForwarded::create(
 		kMarkupTextOptions,
 		context);
 
-	text.setLink(
-		1,
-		IsForwardedFromChannel(originalSender)
-			? JumpToMessageClickHandler(originalSender, originalId)
-			: originalSender
-			? originalSender->openLink()
-			: HiddenSenderInfo::ForwardClickHandler());
+	text.setLink(1, sourceLink());
 	if (via) {
 		text.setLink(2, via->link);
 	}
+}
+
+ClickHandlerPtr HistoryMessageForwarded::sourceLink() const {
+	return IsForwardedFromChannel(originalSender)
+		? HistoryView::VisitForwardHeaderLink(
+			JumpToMessageClickHandler(originalSender, originalId))
+		: originalSender
+		? originalSender->openLink()
+		: HiddenSenderInfo::ForwardClickHandler();
 }
 
 ReplyFields ReplyFields::clone(not_null<HistoryItem*> parent) const {
@@ -442,6 +440,7 @@ ReplyFields ReplyFields::clone(not_null<HistoryItem*> parent) const {
 		.quoteOffset = quoteOffset,
 		.manualQuote = manualQuote,
 		.topicPost = topicPost,
+		.preferExternalSender = preferExternalSender,
 	};
 }
 
@@ -482,15 +481,27 @@ ReplyFields ReplyFieldsFromMTP(
 		}
 		result.todoItemId = data.vtodo_item_id().value_or_empty();
 		result.pollOption = data.vpoll_option().value_or_empty();
+		const auto hasQuoteText = data.vquote_text().has_value();
 		if (const auto header = data.vreply_from()) {
 			const auto &data = header->data();
 			result.externalPostAuthor
 				= qs(data.vpost_author().value_or_empty());
 			result.externalSenderId = data.vfrom_id()
 				? peerFromMTP(*data.vfrom_id())
+				: (hasQuoteText && data.vsaved_from_peer())
+				? peerFromMTP(*data.vsaved_from_peer())
 				: PeerId();
 			result.externalSenderName
 				= qs(data.vfrom_name().value_or_empty());
+		}
+		if (hasQuoteText) {
+			if (result.externalPeerId
+				&& peerIsUser(result.externalPeerId)
+				&& result.externalPeerId != item->history()->peer->id) {
+				result.externalSenderId = result.externalPeerId;
+			}
+			result.preferExternalSender = result.externalSenderId
+				|| !result.externalSenderName.isEmpty();
 		}
 		if (const auto media = data.vreply_media()) {
 			result.externalMedia = HistoryItem::CreateMedia(item, *media);
@@ -1103,7 +1114,7 @@ int ReplyKeyboard::naturalHeight() const {
 }
 
 void ReplyKeyboard::paint(
-		Painter &p,
+		QPainter &p,
 		const Ui::ChatStyle *st,
 		Ui::BubbleRounding rounding,
 		int outerWidth,
@@ -1133,13 +1144,11 @@ void ReplyKeyboard::paint(
 			using Corner = Ui::BubbleCornerRounding;
 			buttonRounding.topLeft = ((!y)
 				&& !x
-				&& !st
 				&& (rounding.topLeft == Corner::Large))
 				? Corner::Large
 				: Corner::Small;
 			buttonRounding.topRight = ((!y)
 				&& (x + 1 == count)
-				&& !st
 				&& (rounding.topRight == Corner::Large))
 				? Corner::Large
 				: Corner::Small;
@@ -1313,7 +1322,7 @@ int ReplyKeyboard::Style::buttonHeight() const {
 }
 
 void ReplyKeyboard::Style::paintButton(
-		Painter &p,
+		QPainter &p,
 		const Ui::ChatStyle *st,
 		int outerWidth,
 		const ReplyKeyboard::Button &button,
@@ -1643,6 +1652,13 @@ HistoryDocumentVoice &HistoryDocumentVoice::operator=(
 	lastDurationMs = base::take(other.lastDurationMs);
 	transcribe = std::move(other.transcribe);
 	transcribeText = std::move(other.transcribeText);
+	transcribeCollapsed = base::take(other.transcribeCollapsed);
+	transcribeLayoutWidth = base::take(other.transcribeLayoutWidth);
+	transcribeHeight = base::take(other.transcribeHeight);
+	transcribeShowMoreWidth = base::take(other.transcribeShowMoreWidth);
+	transcribeQuery = base::take(other.transcribeQuery);
+	transcribeExcerpt = std::move(other.transcribeExcerpt);
+	transcribeExcerptFrom = base::take(other.transcribeExcerptFrom);
 	round = std::move(other.round);
 	once = std::move(other.once);
 	_seeking = base::take(other._seeking);

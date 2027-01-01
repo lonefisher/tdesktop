@@ -23,10 +23,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/image/image.h"
 #include "ui/text/text_options.h"
 #include "ui/widgets/shadow.h"
-#include "ui/cached_round_corners.h"
 #include "ui/dynamic_image.h"
 #include "ui/dynamic_thumbnails.h"
 #include "ui/painter.h"
+#include "ui/rect.h"
 
 #include "styles/style_chat.h"
 
@@ -312,24 +312,22 @@ QSize Location::countOptimalSize() {
 	auto minHeight = std::max(th, st::minPhotoSize);
 
 	if (_parent->hasBubble()) {
+		const auto &padding = _parent->bubblePadding();
+		const auto textw = maxWidth - rect::m::sum::h(padding);
 		if (!_title.isEmpty()) {
 			minHeight += std::min(
-				_title.countHeight(maxWidth
-					- st::msgPadding.left()
-					- st::msgPadding.right()),
+				_title.countHeight(textw),
 				2 * st::webPageTitleFont->height);
 		}
 		if (!_description.isEmpty()) {
 			minHeight += std::min(
-				_description.countHeight(maxWidth
-					- st::msgPadding.left()
-					- st::msgPadding.right()),
+				_description.countHeight(textw),
 				3 * st::webPageDescriptionFont->height);
 		}
 		if (!_title.isEmpty() || !_description.isEmpty()) {
 			minHeight += st::mediaInBubbleSkip;
 			if (isBubbleBottom()) {
-				minHeight += st::msgPadding.bottom();
+				minHeight += padding.bottom();
 			}
 		}
 	}
@@ -365,24 +363,22 @@ QSize Location::countCurrentSize(int newWidth) {
 		_live->thumbnailHeight = newHeight;
 	}
 	if (_parent->hasBubble()) {
+		const auto &padding = _parent->bubblePadding();
+		const auto textw = newWidth - rect::m::sum::h(padding);
 		if (!_title.isEmpty()) {
 			newHeight += std::min(
-				_title.countHeight(newWidth
-					- st::msgPadding.left()
-					- st::msgPadding.right()),
+				_title.countHeight(textw),
 				st::webPageTitleFont->height * 2);
 		}
 		if (!_description.isEmpty()) {
 			newHeight += std::min(
-				_description.countHeight(newWidth
-					- st::msgPadding.left()
-					- st::msgPadding.right()),
+				_description.countHeight(textw),
 				st::webPageDescriptionFont->height * 3);
 		}
 		if (!_title.isEmpty() || !_description.isEmpty()) {
 			newHeight += st::mediaInBubbleSkip;
 			if (isBubbleBottom()) {
-				newHeight += st::msgPadding.bottom();
+				newHeight += padding.bottom();
 			}
 		}
 	}
@@ -399,8 +395,8 @@ TextSelection Location::fromDescriptionSelection(
 	return ShiftItemSelection(selection, _title);
 }
 
-void Location::draw(Painter &p, const PaintContext &context) const {
-	if (width() < st::msgPadding.left() + st::msgPadding.right() + 1) {
+void Location::draw(QPainter &p, const PaintContext &context) const {
+	if (tooNarrowToPaint()) {
 		return;
 	}
 	auto paintx = 0, painty = 0, paintw = width(), painth = height();
@@ -418,11 +414,24 @@ void Location::draw(Painter &p, const PaintContext &context) const {
 		}
 		painty += st::mediaInBubbleSkip;
 
-		auto textw = width() - st::msgPadding.left() - st::msgPadding.right();
+		const auto &padding = _parent->bubblePadding();
+		auto textw = width() - rect::m::sum::h(padding);
 
 		p.setPen(stm->historyTextFg);
 		if (!_title.isEmpty()) {
-			_title.drawLeftElided(p, paintx + st::msgPadding.left(), painty, textw, width(), 2, style::al_left, 0, -1, 0, false, context.selection);
+			_title.draw(
+				p,
+				{
+					.position = style::rtlpoint(
+						paintx + padding.left(),
+						painty,
+						width() - textw),
+					.availableWidth = textw,
+					.palette = context.textPalette,
+					.paused = context.paused,
+					.selection = context.selection,
+					.elisionLines = 2,
+				});
 			painty += std::min(
 				_title.countHeight(textw),
 				2 * st::webPageTitleFont->height);
@@ -431,7 +440,19 @@ void Location::draw(Painter &p, const PaintContext &context) const {
 			if (_live) {
 				p.setPen(stm->msgDateFg);
 			}
-			_description.drawLeftElided(p, paintx + st::msgPadding.left(), painty, textw, width(), 3, style::al_left, 0, -1, 0, false, toDescriptionSelection(context.selection));
+			_description.draw(
+				p,
+				{
+					.position = style::rtlpoint(
+						paintx + padding.left(),
+						painty,
+						width() - textw),
+					.availableWidth = textw,
+					.palette = context.textPalette,
+					.paused = context.paused,
+					.selection = toDescriptionSelection(context.selection),
+					.elisionLines = 3,
+				});
 			painty += std::min(
 				_description.countHeight(textw),
 				3 * st::webPageDescriptionFont->height);
@@ -474,6 +495,7 @@ void Location::draw(Painter &p, const PaintContext &context) const {
 				.patternViewport = context.viewport,
 				.outerWidth = width(),
 				.selected = context.selected(),
+				.shadowed = !_parent->bubbleless(),
 				.outbg = context.outbg,
 				.rounding = rounding,
 			});
@@ -592,8 +614,11 @@ void Location::paintLiveRemaining(
 		QRect bottom) const {
 	const auto size = st::liveLocationRemainingSize;
 	const auto skip = (bottom.height() - size) / 2;
+	const auto right = _parent->bubbleless()
+		? _parent->bubblePadding().right()
+		: skip;
 	const auto rect = QRect(
-		bottom.x() + bottom.width() - size - skip,
+		bottom.x() + bottom.width() - size - right,
 		bottom.y() + skip,
 		size,
 		size);
@@ -703,7 +728,7 @@ TextState Location::textState(QPoint point, StateRequest request) const {
 	auto result = TextState(_parent);
 	auto symbolAdd = 0;
 
-	if (width() < st::msgPadding.left() + st::msgPadding.right() + 1) {
+	if (tooNarrowToPaint()) {
 		return result;
 	}
 	auto paintx = 0, painty = 0, paintw = width();
@@ -716,7 +741,8 @@ TextState Location::textState(QPoint point, StateRequest request) const {
 		}
 		painty += st::mediaInBubbleSkip;
 
-		auto textw = width() - st::msgPadding.left() - st::msgPadding.right();
+		const auto &padding = _parent->bubblePadding();
+		auto textw = width() - rect::m::sum::h(padding);
 
 		if (!_title.isEmpty()) {
 			auto titleh = std::min(
@@ -724,7 +750,7 @@ TextState Location::textState(QPoint point, StateRequest request) const {
 				2 * st::webPageTitleFont->height);
 			if (point.y() >= painty && point.y() < painty + titleh) {
 				result = TextState(_parent, _title.getStateLeft(
-					point - QPoint(paintx + st::msgPadding.left(), painty),
+					point - QPoint(paintx + padding.left(), painty),
 					textw,
 					width(),
 					request.forText()));
@@ -740,7 +766,7 @@ TextState Location::textState(QPoint point, StateRequest request) const {
 				3 * st::webPageDescriptionFont->height);
 			if (point.y() >= painty && point.y() < painty + descriptionh) {
 				result = TextState(_parent, _description.getStateLeft(
-					point - QPoint(paintx + st::msgPadding.left(), painty),
+					point - QPoint(paintx + padding.left(), painty),
 					textw,
 					width(),
 					request.forText()));

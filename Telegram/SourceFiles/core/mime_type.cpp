@@ -189,7 +189,9 @@ std::shared_ptr<QMimeData> ShareMimeMediaData(
 		not_null<const QMimeData*> original) {
 	auto result = std::make_shared<QMimeData>();
 	if (original->hasFormat(u"application/x-td-forward"_q)) {
-		result->setData(u"application/x-td-forward"_q, "1");
+		result->setData(
+			u"application/x-td-forward"_q,
+			original->data(u"application/x-td-forward"_q));
 	}
 	if (original->hasImage()) {
 		result->setImageData(original->imageData());
@@ -254,8 +256,9 @@ bool CanSendFiles(not_null<const QMimeData*> data) {
 }
 
 QString FileExtension(const QString &filepath) {
+	// The Windows shell sees no extension where one has a space in it.
 	const auto reversed = ranges::views::reverse(filepath);
-	const auto last = ranges::find_first_of(reversed, ".\\/");
+	const auto last = ranges::find_first_of(reversed, ". \\/");
 	if (last == reversed.end() || *last != '.') {
 		return QString();
 	}
@@ -374,11 +377,22 @@ LaunchType DetectLaunchType(const QString &filepath) {
 		result.ipRevealing = true;
 		return result;
 	}
-	const auto type = QMimeDatabase().mimeTypeForFile(QFileInfo(filepath));
-	result.ipRevealing = ranges::binary_search(kMimeTypes, type.name());
-	if (!Platform::IsLinux()
-		|| !QMimeDatabase().mimeTypesForFileName(filepath).isEmpty()) {
+	const auto info = QFileInfo(filepath);
+	const auto byName = QMimeDatabase().mimeTypeForFile(info);
+	result.ipRevealing = ranges::binary_search(kMimeTypes, byName.name());
+	if (!Platform::IsLinux()) {
 		return result;
+	}
+	const auto knownName = !QMimeDatabase().mimeTypesForFileName(
+		filepath).isEmpty();
+	if (knownName && result.nameType == NameType::Unknown) {
+		return result;
+	}
+	const auto type = knownName
+		? QMimeDatabase().mimeTypeForFile(info, QMimeDatabase::MatchContent)
+		: byName;
+	if (knownName && type.inherits(u"text/plain"_q)) {
+		return result; // scripts and sources are opened by name, as text
 	}
 	static const auto kIpFamilies = u"text/html image/svg+xml "
 		"application/vnd.google-earth.kml+xml "
@@ -392,9 +406,10 @@ LaunchType DetectLaunchType(const QString &filepath) {
 	static const auto kUnknownFamilies = u"audio/x-scpls audio/x-ms-asx "
 		"application/x-executable application/x-sharedlib "
 		"application/x-ms-dos-executable application/x-msdownload "
+		"application/x-ms-shortcut "
 		"application/vnd.flatpak application/vnd.flatpak.ref "
 		"application/vnd.flatpak.repo"_q.split(' ');
-	if (InheritsAny(type, kIpFamilies)) {
+	if (!knownName && InheritsAny(type, kIpFamilies)) {
 		result.ipRevealing = true;
 	} else if (IsAny(type, kExecutableTypes)
 		|| InheritsAny(type, kExecutableFamilies)) {

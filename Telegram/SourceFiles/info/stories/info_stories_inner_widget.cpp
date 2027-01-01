@@ -28,14 +28,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/stories/info_stories_widget.h"
 #include "info/info_controller.h"
 #include "info/info_memento.h"
-#include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "media/stories/media_stories_post.h"
+#include "media/stories/media_stories_undo.h"
 #include "mtproto/sender.h"
 #include "settings/settings_common.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/controls/sub_tabs.h"
-#include "ui/layers/generic_box.h"
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
@@ -160,6 +159,7 @@ void EditAlbumBox::prepare() {
 		}
 		_saving = true;
 		const auto session = &_window->session();
+		const auto show = _window->uiShow();
 		const auto reload = _reload;
 		using Flag = MTPstories_UpdateAlbum::Flag;
 		session->api().request(
@@ -182,6 +182,9 @@ void EditAlbumBox::prepare() {
 			}
 			session->data().stories().notifyAlbumUpdate(
 				base::duplicate(changes));
+			if (changes.added.empty() && !changes.removed.empty()) {
+				::Media::Stories::OfferAlbumUndo(show, changes);
+			}
 			if (const auto onstack = reload) {
 				onstack();
 			}
@@ -247,9 +250,9 @@ void InnerWidget::preloadArchiveCount() {
 	stories->albumIdsLoadMore(_peer->id, kArchive);
 	stories->albumIdsChanged() | rpl::filter(
 		rpl::mappers::_1 == key
-	) | rpl::take_while([=] {
-		return !stories->albumIdsCountKnown(_peer->id, kArchive);
-	}) | rpl::on_next([=] {
+	) | rpl::filter([=] {
+		return stories->albumIdsCountKnown(_peer->id, kArchive);
+	}) | rpl::take(1) | rpl::on_next([=] {
 		if (_albumsWrap) { // The archive section has no album tabs.
 			refreshAlbumsTabs();
 		}
@@ -386,11 +389,14 @@ object_ptr<Ui::SlideWrap<>> InnerWidget::makeArchiveButton() {
 		return stories->albumIdsCount(_peer->id, kArchive);
 	}) | rpl::start_spawning(_top->lifetime());
 
+	const auto title = _peer->isSelf()
+		? tr::lng_stories_profile_archive_button
+		: tr::lng_stories_archive_button;
 	auto wrap = object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
 		_top,
 		object_ptr<Ui::SettingsButton>(
 			_top,
-			tr::lng_stories_archive_button(),
+			title(),
 			st::infoSharedMediaButton));
 	const auto archiveWrap = wrap.data();
 	archiveWrap->setDuration(
@@ -412,7 +418,7 @@ object_ptr<Ui::SlideWrap<>> InnerWidget::makeArchiveButton() {
 		archive,
 		std::move(label),
 		st::infoSharedMediaButton,
-		tr::lng_stories_archive_button());
+		title());
 	object_ptr<Profile::FloatingIcon>(
 		archive,
 		st::infoIconMediaStoriesArchive,
@@ -427,7 +433,9 @@ object_ptr<Ui::SlideWrap<>> InnerWidget::makeRecentButton() {
 		_top,
 		object_ptr<Ui::SettingsButton>(
 			_top,
-			tr::lng_stories_recent_button(),
+			_peer->isSelf()
+				? tr::lng_stories_profile_recent_button()
+				: tr::lng_stories_recent_button(),
 			st::infoSharedMediaButton));
 	const auto recentWrap = wrap.data();
 
@@ -579,7 +587,9 @@ void InnerWidget::showFinished() {
 			_controller,
 			_peer,
 			StoryId(),
-			[=](Data::StoryAlbum album) { albumAdded(album); }));
+			crl::guard(this, [=](Data::StoryAlbum album) {
+				albumAdded(album);
+			})));
 	}
 }
 
@@ -848,7 +858,7 @@ void InnerWidget::refreshAlbumsTabs() {
 					_controller,
 					_peer,
 					StoryId(),
-					added));
+					crl::guard(this, added)));
 			} else {
 				_albumIdChanges.fire((id == u"all"_q) ? 0 : id.toInt());
 			}
@@ -987,7 +997,7 @@ void InnerWidget::editAlbumName(int id) {
 		_peer,
 		id,
 		i->title,
-		done));
+		crl::guard(this, done)));
 }
 
 void InnerWidget::confirmDeleteAlbum(int id) {

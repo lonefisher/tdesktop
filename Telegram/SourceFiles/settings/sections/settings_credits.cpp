@@ -9,16 +9,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "api/api_credits.h"
 #include "api/api_earn.h"
+#include "api/api_filter_updates.h"
 #include "api/api_statistics.h"
-#include "base/call_delayed.h"
 #include "boxes/gift_credits_box.h"
 #include "boxes/gift_premium_box.h"
 #include "boxes/star_gift_box.h"
 #include "chat_helpers/stickers_gift_box_pack.h"
 #include "core/click_handler_types.h"
 #include "data/components/credits.h"
-#include "data/data_file_origin.h"
-#include "data/data_photo_media.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
 #include "info/bot/earn/info_bot_earn_widget.h"
@@ -40,7 +38,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/settings_common.h"
 #include "settings/settings_common_session.h"
 #include "settings/settings_credits_graphics.h"
-#include "statistics/widgets/chart_header_widget.h"
 #include "ui/boxes/boost_box.h"
 #include "ui/effects/animation_value_f.h"
 #include "ui/effects/credits_graphics.h"
@@ -48,7 +45,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/effects/premium_top_bar.h"
 #include "ui/layers/generic_box.h"
 #include "ui/text/custom_emoji_instance.h"
-#include "ui/text/format_values.h"
 #include "ui/text/text_custom_emoji.h"
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/buttons.h"
@@ -104,7 +100,7 @@ void BuildCreditsSectionContent(
 		not_null<Main::Session*> session,
 		const MTPUpdates &updates) {
 	auto result = std::optional<CreditsAmount>();
-	const auto check = [&](const MTPUpdate &update) {
+	Api::ForEachUpdate(updates, [&](const MTPUpdate &update) {
 		update.match([&](const MTPDupdateStarsRevenueStatus &data) {
 			if (peerFromMTP(data.vpeer()) != session->userPeerId()) {
 				return;
@@ -119,19 +115,6 @@ void BuildCreditsSectionContent(
 			}
 		}, [](const auto &) {
 		});
-	};
-	const auto checkList = [&](const MTPVector<MTPUpdate> &list) {
-		for (const auto &update : list.v) {
-			check(update);
-		}
-	};
-	updates.match([&](const MTPDupdates &data) {
-		checkList(data.vupdates());
-	}, [&](const MTPDupdatesCombined &data) {
-		checkList(data.vupdates());
-	}, [&](const MTPDupdateShort &data) {
-		check(data.vupdate());
-	}, [](const auto &) {
 	});
 	return result;
 }
@@ -171,10 +154,7 @@ private:
 	const CreditsType _creditsType;
 	Ui::VerticalLayout *_content = nullptr;
 
-	QWidget *_parent = nullptr;
-
-	QImage _star;
-	QImage _balanceStar;
+	QPointer<QWidget> _parent;
 
 	base::unique_qptr<Ui::FadeWrap<Ui::IconButton>> _back;
 	base::unique_qptr<Ui::IconButton> _close;
@@ -198,13 +178,7 @@ Credits::Credits(
 	not_null<Window::SessionController*> controller,
 	CreditsType type)
 : Section(parent, controller)
-, _creditsType(type)
-, _star(Ui::GenerateStars(st::creditsTopupButton.height, 1))
-, _balanceStar((_creditsType == CreditsType::Ton)
-		? Ui::Earn::IconCurrencyTwoTone(
-			st::tonFieldIconSize,
-			st::currencyFg->c)
-		: Ui::GenerateStars(st::creditsBalanceStarHeight, 1)) {
+, _creditsType(type) {
 	controller->session().giftBoxStickersPacks().tonLoad();
 	setupContent();
 	if (_creditsType == CreditsType::Ton) {
@@ -355,6 +329,7 @@ void Credits::setupHistory(not_null<Ui::VerticalLayout*> container) {
 
 	const auto lists = content->add(object_ptr<Ui::VerticalLayout>(content));
 	const auto currency = (_creditsType == CreditsType::Ton);
+	const auto activeTab = lists->lifetime().make_state<int>(0);
 
 	const auto fill = [=](
 			not_null<Ui::VerticalLayout*> inner,
@@ -362,6 +337,7 @@ void Credits::setupHistory(not_null<Ui::VerticalLayout*> container) {
 			const Data::CreditsStatusSlice &inSlice,
 			const Data::CreditsStatusSlice &outSlice) {
 		if (fullSlice.list.empty()) {
+			*activeTab = 0;
 			return;
 		}
 		const auto hasOneTab = inSlice.list.empty() && outSlice.list.empty();
@@ -432,9 +408,18 @@ void Credits::setupHistory(not_null<Ui::VerticalLayout*> container) {
 		const auto inTab = tabs->tab(1);
 		const auto outTab = tabs->tab(2);
 
+		const auto active = ranges::find(tabBySection, *activeTab);
+		if (active == end(tabBySection)) {
+			*activeTab = 0;
+		} else if (*activeTab) {
+			const auto index = int(active - begin(tabBySection));
+			slider->entity()->setActiveSectionFast(index);
+			tabs->showTab(*activeTab, anim::type::instant);
+		}
 		slider->entity()->sectionActivated(
 		) | rpl::on_next([=](int index) {
-			tabs->showTab(tabBySection[index]);
+			*activeTab = tabBySection[index];
+			tabs->showTab(*activeTab);
 		}, inner->lifetime());
 
 		const auto window = controller()->parentController();
@@ -610,11 +595,11 @@ void Credits::setupContent() {
 					}));
 			});
 		} else {
-			const auto paid = [parent = QPointer<QWidget>(_parent)] {
-				if (parent) {
-					Ui::StartFireworks(parent);
+			const auto paid = crl::guard(this, [=] {
+				if (_parent) {
+					Ui::StartFireworks(_parent.data());
 				}
-			};
+			});
 			button->setClickedCallback(state->buyStars.handler(show, paid));
 		}
 		{
@@ -814,7 +799,12 @@ base::weak_qptr<Ui::RpWidget> Credits::createPinnedToTop(
 					/ (content->maximumHeight() - content->minimumHeight());
 				return (1. - ratio / 0.35);
 			}));
-		controller()->session().credits().load(true);
+		auto &credits = controller()->session().credits();
+		if (isCurrency) {
+			credits.tonLoad();
+		} else {
+			credits.load(true);
+		}
 		rpl::combine(
 			balance->sizeValue(),
 			content->sizeValue()

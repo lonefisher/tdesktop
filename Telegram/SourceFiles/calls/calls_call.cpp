@@ -26,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/audio/media_audio_track.h"
 #include "mtproto/mtproto_config.h"
 #include "mtproto/mtproto_dh_utils.h"
+#include "storage/storage_account.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/boxes/rate_call_box.h"
 #include "webrtc/webrtc_create_adm.h"
@@ -38,13 +39,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <tgcalls/StaticThreads.h>
 
 namespace tgcalls {
-class InstanceImpl;
 class InstanceV2Impl;
 class InstanceV2ReferenceImpl;
 } // namespace tgcalls
 
 namespace Calls {
 namespace {
+
+std::string PlaybackVolumeKey(not_null<UserData*> user) {
+	return "call.volume." + std::to_string(user->id.value);
+}
 
 constexpr auto kMinLayer = 65;
 constexpr auto kHangupTimeoutMs = 5000;
@@ -70,7 +74,6 @@ constexpr auto kAuthKeySize = 256;
 
 const auto kDefaultVersion = "2.4.4"_q;
 
-const auto Register = tgcalls::Register<tgcalls::InstanceImpl>();
 const auto RegisterV2 = tgcalls::Register<tgcalls::InstanceV2Impl>();
 const auto RegV2Ref = tgcalls::Register<tgcalls::InstanceV2ReferenceImpl>();
 
@@ -218,6 +221,21 @@ uint64 ComputeFingerprint(bytes::const_span authKey) {
 	return enabled ? State::Active : State::Inactive;
 }
 
+void ConvertStereoToMono(std::vector<uint8_t> &samples) {
+	constexpr auto kSample = sizeof(int16_t);
+	const auto frames = samples.size() / (2 * kSample);
+	const auto data = samples.data();
+	for (auto i = size_t(); i != frames; ++i) {
+		auto left = int16_t();
+		auto right = int16_t();
+		memcpy(&left, data + 2 * i * kSample, kSample);
+		memcpy(&right, data + (2 * i + 1) * kSample, kSample);
+		const auto mono = int16_t((int(left) + int(right)) / 2);
+		memcpy(data + i * kSample, &mono, kSample);
+	}
+	samples.resize(frames * kSample);
+}
+
 } // namespace
 
 Call::Call(
@@ -258,6 +276,12 @@ Call::Call(
 		const auto &config = _user->session().serverConfig();
 		_discardByTimeoutTimer.callOnce(config.callRingTimeoutMs);
 		startWaitingTrack();
+	}
+	const auto percent = _user->session().local().readPref<int>(
+		PlaybackVolumeKey(_user),
+		100);
+	if (percent >= 0 && percent <= 200) {
+		_playbackVolume = percent;
 	}
 	setupMediaDevices();
 	setupOutgoingVideo();
@@ -541,6 +565,33 @@ void Call::setMuted(bool mute) {
 	if (_instance) {
 		_instance->setMuteMicrophone(mute);
 	}
+	if (mute) {
+		stopScreenAudio();
+	} else if (!_systemAudioCapture) {
+		startScreenAudio();
+	}
+}
+
+int Call::playbackVolume() const {
+	return _playbackVolume;
+}
+
+void Call::setPlaybackVolume(int percent) {
+	percent = std::clamp(percent, 0, 200);
+	if (_playbackVolume == percent) {
+		return;
+	}
+	_playbackVolume = percent;
+	if (_instance) {
+		_instance->setOutputVolume(percent / 100.f);
+	}
+	auto &local = _user->session().local();
+	const auto key = PlaybackVolumeKey(_user);
+	if (percent == 100) {
+		local.clearPref(key);
+	} else {
+		local.writePref<int>(key, percent);
+	}
 }
 
 void Call::setupMediaDevices() {
@@ -599,8 +650,8 @@ void Call::setupOutgoingVideo() {
 				_videoCapture = _delegate->callGetVideoCapture(
 					_videoCaptureDeviceId,
 					_videoCaptureIsScreencast);
-				_videoCapture->setOutput(_videoOutgoing->sink());
 			}
+			_videoCapture->setOutput(_videoOutgoing->sink());
 			_videoCapture->setState(tgcalls::VideoState::Active);
 			if (_instance) {
 				_instance->setVideoCapture(_videoCapture);
@@ -619,8 +670,12 @@ void Call::setupOutgoingVideo() {
 	}) | rpl::on_next([=](Webrtc::DeviceResolvedId deviceId) {
 		const auto &id = deviceId.value;
 		_videoCaptureDeviceId = id;
-		if (_videoCapture) {
-			_videoCapture->switchToDevice(id.toStdString(), false);
+		if (const auto &camera = _videoCapture) {
+			camera->switchToDevice(id.toStdString(), false);
+			if (Platform::IsMac() && !isSharingCamera()) {
+				// Outlive the native disable it queues on macOS.
+				camera->withNativeImplementation([camera](void *) {});
+			}
 			if (_instance) {
 				_instance->sendVideoDeviceUpdated();
 			}
@@ -711,6 +766,9 @@ void Call::hangup(Data::GroupCall *migrateCall, const QString &migrateSlug) {
 	if (_ratingInPanel) {
 		finishRating();
 		return;
+	}
+	if (migrateCall && isSharingCamera()) {
+		_videoCapture = nullptr;
 	}
 	const auto state = _state.current();
 	if (state == State::Busy
@@ -1061,7 +1119,9 @@ void Call::confirmAcceptedCall(const MTPDphoneCallAccepted &call) {
 			return;
 		}
 
-		createAndStartController(call.vphone_call().c_phoneCall());
+		if (_state.current() == State::ExchangingKeys) {
+			createAndStartController(call.vphone_call().c_phoneCall());
+		}
 	}).fail([=](const MTP::Error &error) {
 		handleRequestError(error.type());
 	}).send();
@@ -1107,6 +1167,9 @@ void Call::createAndStartController(const MTPDphoneCall &call) {
 
 	const auto &protocol = call.vprotocol().c_phoneCallProtocol();
 	const auto &serverConfig = _user->session().serverConfig();
+	const auto customParameters = call.vcustom_parameters()
+		? call.vcustom_parameters()->data().vdata().v.toStdString()
+		: std::string();
 
 	auto encryptionKeyValue = std::make_shared<std::array<
 		uint8_t,
@@ -1166,6 +1229,7 @@ void Call::createAndStartController(const MTPDphoneCall &call) {
 			.enableAGC = true,
 			.enableVolumeControl = true,
 			.maxApiLayer = protocol.vmax_layer().v,
+			.customParameters = customParameters,
 		},
 		.encryptionKey = tgcalls::EncryptionKey(
 			std::move(encryptionKeyValue),
@@ -1174,7 +1238,7 @@ void Call::createAndStartController(const MTPDphoneCall &call) {
 			.audioInputId = captureDeviceIdInitial.value.toStdString(),
 			.audioOutputId = playbackDeviceIdInitial.value.toStdString(),
 			.inputVolume = 1.f,//settings.callInputVolume() / 100.f,
-			.outputVolume = 1.f,//settings.callOutputVolume() / 100.f,
+			.outputVolume = _playbackVolume / 100.f,
 		},
 		.videoCapture = _videoCapture,
 		.stateUpdated = [=](tgcalls::State state) {
@@ -1214,6 +1278,7 @@ void Call::createAndStartController(const MTPDphoneCall &call) {
 		},
 		.createAudioDeviceModule = Webrtc::AudioDeviceModuleCreator(
 			saveSetDeviceIdCallback),
+		.opusDnnWeights = Core::App().calls().readVoipModel(),
 	};
 	if (Logs::DebugEnabled()) {
 		const auto callLogFolder = cWorkingDir() + u"DebugLogs"_q;
@@ -1392,7 +1457,8 @@ void Call::setState(State state) {
 		&& state != State::Failed) {
 		return;
 	}
-	if (was == State::MigrationHangingUp
+	if ((was == State::MigrationHangingUp
+		|| (was == State::HangingUp && state != State::Busy))
 		&& state != State::Ended
 		&& state != State::Failed) {
 		return;
@@ -1474,14 +1540,22 @@ void Call::toggleCameraSharing(bool enabled) {
 	if (isSharingCamera() == enabled) {
 		return;
 	} else if (!enabled) {
-		if (_videoCapture) {
-			_videoCapture->setState(tgcalls::VideoState::Inactive);
+		if (const auto &camera = _videoCapture) {
+			camera->setState(tgcalls::VideoState::Inactive);
+			if (Platform::IsMac()) {
+				// Outlive the native disable it queues on macOS.
+				camera->withNativeImplementation([camera](void *) {});
+			}
 		}
 		_videoOutgoing->setState(Webrtc::VideoState::Inactive);
 		_videoCaptureDeviceId = QString();
 		return;
 	}
+	const auto generation = _screenToggleGeneration;
 	_delegate->callRequestPermissionsOrFail(crl::guard(this, [=] {
+		if (generation != _screenToggleGeneration) {
+			return;
+		}
 		toggleScreenSharing(std::nullopt);
 		_videoCaptureDeviceId = _cameraDeviceId.current().value;
 		if (_videoCapture) {
@@ -1499,6 +1573,7 @@ void Call::toggleCameraSharing(bool enabled) {
 void Call::toggleScreenSharing(
 		std::optional<QString> uniqueId,
 		bool withAudio) {
+	++_screenToggleGeneration;
 	if (!uniqueId) {
 		if (isSharingScreen()) {
 			if (_videoCapture) {
@@ -1506,22 +1581,31 @@ void Call::toggleScreenSharing(
 			}
 			_videoOutgoing->setState(Webrtc::VideoState::Inactive);
 		}
+		if (_videoCaptureIsScreencast) {
+			_videoCapture = nullptr;
+		}
 		_videoCaptureDeviceId = QString();
 		_videoCaptureIsScreencast = false;
 		_screenWithAudio = false;
-		if (_systemAudioCapture) {
-			_systemAudioCapture->stop();
-			_systemAudioCapture = nullptr;
-		}
+		stopScreenAudio();
 		return;
 	} else if (screenSharingDeviceId() == *uniqueId
 		&& _screenWithAudio == withAudio) {
 		return;
 	}
+	_screenWithAudio = false;
+	stopScreenAudio();
 	toggleCameraSharing(false);
+	if (!_videoCaptureIsScreencast) {
+		if (const auto camera = _videoCapture) {
+			camera->setOutput(nullptr);
+			// Outlive the native disable it queues on macOS.
+			camera->withNativeImplementation([camera](void *) {});
+		}
+		_videoCapture = nullptr;
+	}
 	_videoCaptureIsScreencast = true;
 	_videoCaptureDeviceId = *uniqueId;
-	_screenWithAudio = withAudio;
 	if (_videoCapture) {
 		_videoCapture->switchToDevice(uniqueId->toStdString(), true);
 		if (_instance) {
@@ -1529,27 +1613,55 @@ void Call::toggleScreenSharing(
 		}
 	}
 	_videoOutgoing->setState(Webrtc::VideoState::Active);
-
-	if (_systemAudioCapture) {
-		_systemAudioCapture->stop();
-		_systemAudioCapture = nullptr;
+	if (!isSharingScreen()) {
+		return;
 	}
-	if (withAudio && Webrtc::SystemAudioCaptureSupported()) {
-		_systemAudioCapture = Webrtc::CreateSystemAudioCapture(
-			[weak = base::make_weak(this)](std::vector<uint8_t> &&samples) {
-				crl::on_main(
-					weak,
-					[weak, samples = std::move(samples)]() mutable {
-						if (const auto strong = weak.get(); strong
-							&& strong->_instance
-							&& strong->_screenWithAudio) {
-							strong->_instance->addExternalAudioSamples(
-								std::move(samples));
-						}
-					});
-			});
-		if (_systemAudioCapture) {
-			_systemAudioCapture->start();
+	const auto weak = base::make_weak(this);
+	const auto id = *uniqueId;
+	_videoCapture->setOnFatalError([=] {
+		crl::on_main(weak, [=] {
+			if (screenSharingDeviceId() == id) {
+				toggleScreenSharing(std::nullopt);
+			}
+		});
+	});
+	_screenWithAudio = withAudio;
+	startScreenAudio();
+}
+
+void Call::startScreenAudio() {
+	if (!_screenWithAudio
+		|| muted()
+		|| !Webrtc::SystemAudioCaptureSupported()) {
+		return;
+	}
+	const auto weak = base::make_weak(this);
+	const auto generation = _screenGeneration;
+	_systemAudioCapture = Webrtc::CreateSystemAudioCapture([=](
+			std::vector<uint8_t> &&samples) {
+		ConvertStereoToMono(samples);
+		if (samples.empty()) {
+			return;
+		}
+		crl::on_main(weak, [=, samples = std::move(samples)]() mutable {
+			if (_screenGeneration == generation
+				&& _instance
+				&& _state.current() == State::Established) {
+				_instance->addExternalAudioSamples(std::move(samples));
+			}
+		});
+	});
+	if (_systemAudioCapture) {
+		_systemAudioCapture->start();
+	}
+}
+
+void Call::stopScreenAudio() {
+	++_screenGeneration;
+	if (const auto capture = base::take(_systemAudioCapture)) {
+		capture->stop();
+		if (_instance) {
+			_instance->addExternalAudioSamples({});
 		}
 	}
 }
@@ -1579,6 +1691,12 @@ void Call::finish(
 	Expects(type != FinishType::None);
 
 	setSignalBarCount(kSignalBarFinished);
+	_screenWithAudio = false;
+	++_screenGeneration;
+	// Stopping may block, so destroyController() stops the recorder.
+	if (_systemAudioCapture && _instance) {
+		_instance->addExternalAudioSamples({});
+	}
 
 	const auto finalState = (type == FinishType::Ended)
 		? State::Ended
@@ -1700,10 +1818,7 @@ void Call::handleControllerError(const QString &error) {
 void Call::destroyController() {
 	_instanceLifetime.destroy();
 	Core::App().mediaDevices().setCaptureMuteTracker(this, false);
-	if (_systemAudioCapture) {
-		_systemAudioCapture->stop();
-		_systemAudioCapture = nullptr;
-	}
+	_screenWithAudio = false;
 
 	if (_instance) {
 		_instance->stop([](tgcalls::FinalState) {
@@ -1713,7 +1828,26 @@ void Call::destroyController() {
 		_instance.reset();
 		DEBUG_LOG(("Call Info: Call controller destroyed."));
 	}
+	// The recorder stop may block, so release the engine first.
+	stopScreenAudio();
 	setSignalBarCount(kSignalBarFinished);
+
+	const auto current = Core::App().calls().currentCall();
+	if (current == this && state() == State::Busy) {
+		return;
+	}
+	++_screenToggleGeneration;
+	if (!_videoCapture
+		|| !isSharingCamera()
+		|| (current
+			&& (current != this)
+			&& (current->peekVideoCapture() == _videoCapture))) {
+		return;
+	}
+	const auto camera = _videoCapture;
+	_videoOutgoing->setState(Webrtc::VideoState::Inactive);
+	// Outlive the native disable it queues on macOS.
+	camera->withNativeImplementation([camera](void *) {});
 }
 
 Call::~Call() {

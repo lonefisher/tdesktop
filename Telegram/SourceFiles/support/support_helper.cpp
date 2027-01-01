@@ -10,7 +10,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_text_entities.h"
 #include "apiwrap.h"
 #include "base/unixtime.h"
-#include "boxes/abstract_box.h"
 #include "chat_helpers/emoji_suggestions_widget.h"
 #include "chat_helpers/message_field.h"
 #include "core/application.h"
@@ -30,7 +29,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/text/format_values.h"
 #include "ui/text/text_entity.h"
 #include "ui/text/text_options.h"
-#include "ui/toast/toast.h"
 #include "ui/widgets/fields/input_field.h"
 #include "window/window_session_controller.h"
 
@@ -67,6 +65,7 @@ protected:
 
 private:
 	const not_null<Window::SessionController*> _controller;
+	const QString _originalText;
 	object_ptr<Ui::InputField> _field = { nullptr };
 	Fn<void(TextWithTags, Fn<void(bool success)>)> _submit;
 
@@ -78,6 +77,7 @@ EditInfoBox::EditInfoBox(
 	const TextWithTags &text,
 	Fn<void(TextWithTags, Fn<void(bool success)>)> submit)
 : _controller(controller)
+, _originalText(text.text)
 , _field(
 	this,
 	st::supportInfoField,
@@ -108,7 +108,7 @@ void EditInfoBox::prepare() {
 				_field->showError();
 			}
 		});
-		_submit(_field->getTextWithAppliedMarkdown(), done);
+		_submit(_field->getTextWithAppliedMarkdown(_originalText), done);
 	};
 	addButton(tr::lng_settings_save(), save);
 	addButton(tr::lng_cancel(), [=] { closeBox(); });

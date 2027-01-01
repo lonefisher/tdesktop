@@ -10,6 +10,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/media/history_view_media.h"
 #include "ui/chat/unsupported_notice.h"
 
+class QPainter;
+
 namespace HistoryView {
 
 class UnsupportedNotice final : public Media {
@@ -19,7 +21,7 @@ public:
 	QSize countOptimalSize() override;
 	QSize countCurrentSize(int newWidth) override;
 
-	void draw(Painter &p, const PaintContext &context) const override;
+	void draw(QPainter &p, const PaintContext &context) const override;
 	TextState textState(QPoint point, StateRequest request) const override;
 
 	[[nodiscard]] bool toggleSelectionByHandlerClick(
@@ -35,6 +37,7 @@ public:
 	[[nodiscard]] bool customInfoLayout() const override;
 
 private:
+	[[nodiscard]] QMargins cardMargins() const;
 	[[nodiscard]] QRect buttonRect() const;
 
 	Ui::UnsupportedNoticeCard _card;

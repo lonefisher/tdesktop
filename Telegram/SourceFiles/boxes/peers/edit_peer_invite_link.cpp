@@ -42,7 +42,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/controls/userpic_button.h"
 #include "ui/text/custom_emoji_helper.h"
 #include "ui/text/format_values.h"
-#include "ui/text/text_utilities.h"
 #include "ui/toast/toast.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/wrap/padding_wrap.h"
@@ -98,7 +97,7 @@ public:
 	QSize rightActionSize() const override;
 	QMargins rightActionMargins() const override;
 	void rightActionPaint(
-		Painter &p,
+		QPainter &p,
 		int x,
 		int y,
 		int outerWidth,
@@ -137,7 +136,7 @@ QMargins SubscriptionRow::rightActionMargins() const {
 }
 
 void SubscriptionRow::rightActionPaint(
-		Painter &p,
+		QPainter &p,
 		int x,
 		int y,
 		int outerWidth,
@@ -155,7 +154,7 @@ public:
 	QSize rightActionSize() const override;
 	QMargins rightActionMargins() const override;
 	void rightActionPaint(
-		Painter &p,
+		QPainter &p,
 		int x,
 		int y,
 		int outerWidth,
@@ -184,7 +183,7 @@ QMargins RequestedRow::rightActionMargins() const {
 }
 
 void RequestedRow::rightActionPaint(
-		Painter &p,
+		QPainter &p,
 		int x,
 		int y,
 		int outerWidth,
@@ -647,7 +646,7 @@ void Controller::setupAboveJoinedWidget() {
 		const auto allCredits = current.subscription.credits * current.usage;
 		widget->paintRequest(
 		) | rpl::on_next([=] {
-			auto p = Painter(widget);
+			auto p = QPainter(widget);
 			p.setBrush(Qt::NoBrush);
 			p.setPen(st.nameFg);
 			name->draw(p, {
@@ -669,7 +668,8 @@ void Controller::setupAboveJoinedWidget() {
 				: QString();
 			p.setPen(st.statusFg);
 			p.setFont(st::contactsStatusFont);
-			p.drawTextLeft(
+			Ui::DrawTextLeft(
+				p,
 				st.statusPosition.x(),
 				st.statusPosition.y(),
 				widget->width() - st.statusPosition.x(),
@@ -1411,7 +1411,7 @@ object_ptr<Ui::BoxContent> ShareInviteLinkBox(
 		}
 	};
 	auto countMessagesCallback = [=](const TextWithTags &comment) {
-		return 1;
+		return CountSharedTextParts(session, ShareLinkText(link, comment));
 	};
 	auto submitCallback = [=](
 			std::vector<not_null<Data::Thread*>> &&result,
@@ -1438,21 +1438,12 @@ object_ptr<Ui::BoxContent> ShareInviteLinkBox(
 		}
 
 		*sending = true;
-		if (!comment.text.isEmpty()) {
-			comment.text = link + "\n" + comment.text;
-			const auto add = link.size() + 1;
-			for (auto &tag : comment.tags) {
-				tag.offset += add;
-			}
-		} else {
-			comment.text = link;
-		}
+		const auto text = ShareLinkText(link, std::move(comment));
 		auto &api = session->api();
 		for (const auto &thread : result) {
 			auto message = Api::MessageToSend(
-				Api::SendAction(thread, options));
-			message.textWithTags = comment;
-			message.action.clearDraft = false;
+				Api::SendAction::FromOutsideChat(thread, options));
+			message.textWithTags = text;
 			api.sendMessage(std::move(message));
 		}
 		if (*box) {
