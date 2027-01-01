@@ -967,11 +967,12 @@ void SpeedController::setDisplayAction(Fn<void(VideoDisplayAction)> action) {
 
 void SpeedController::fillMenu(not_null<Ui::DropdownMenu*> menu) {
 	if (_displayAction) {
-		const auto add = [&](QString text, VideoDisplayAction choice) {
+		const auto add = [&](const QString &text, VideoDisplayAction choice) {
 			menu->addAction(base::make_unique_q<Ui::Menu::Action>(
 				menu->menu(),
 				_st.menu.qualityMenu,
-				Ui::Menu::CreateAction(menu, text, [=] { _displayAction(choice); }),
+				text,
+				[this, choice] { _displayAction(choice); },
 				nullptr,
 				nullptr));
 		};
