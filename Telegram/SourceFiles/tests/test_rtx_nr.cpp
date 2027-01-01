@@ -12,6 +12,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <cstring>
 #include <string>
 
+#include "media/view/media_view_enhance_input.h"
+
 namespace {
 
 int Failed = 0;
@@ -125,10 +127,10 @@ void TestGate() {
 	gtx.rtx = false;
 	Check(PlanRtxDlssNr(gtx) == RtxNrSkipReason::Device, "not rtx");
 
-	auto small = Ready();
-	small.fullscreen = false;
-	small.windowLongEdge = 1279;
-	Check(PlanRtxDlssNr(small) == RtxNrSkipReason::Window, "1279");
+	auto windowed = Ready();
+	windowed.fullscreen = false;
+	windowed.windowLongEdge = 1279;
+	Check(PlanRtxDlssNr(windowed) == RtxNrSkipReason::Window, "1279");
 
 	auto wide = Ready();
 	wide.fullscreen = false;
@@ -219,8 +221,6 @@ void TestCreateBudgetAndHdrPlace() {
 	Check(VideoEnhanceMenuShows(true), "playing video shows the switches");
 	Check(!VideoEnhanceMenuShows(false), "photo hides the switches");
 	Check(kHdrOverlayHitTransparent == -1, "overlay hit test is transparent");
-	Check(EnhancementYieldsToInput(true), "pending input skips enhancement");
-	Check(!EnhancementYieldsToInput(false), "idle frame may enhance");
 	Check(NextEnhancementWakeMs(0, 40) == 0, "no wake stays unscheduled");
 	Check(NextEnhancementWakeMs(1, 40) == 16, "slow frame waits");
 	Check(NextEnhancementWakeMs(30, 40) == 30, "later wake is kept");
@@ -228,6 +228,42 @@ void TestCreateBudgetAndHdrPlace() {
 }
 
 using namespace Media::View;
+
+void TestViewerInput() {
+	Check(!ViewerInputPending(), "idle viewer may enhance");
+#if defined _WIN32
+	const auto post = [](UINT type, WPARAM keys) {
+		Check(PostThreadMessageW(GetCurrentThreadId(), type, keys, 0) != 0,
+			"post to the test thread");
+	};
+	const auto take = [](UINT type) {
+		MSG message = {};
+		Check(PeekMessageW(&message, nullptr, type, type, PM_REMOVE)
+			&& message.message == type, "probe leaves the message queued");
+	};
+	for (const auto keys : { 0, MK_CONTROL, MK_SHIFT, MK_CONTROL | MK_SHIFT }) {
+		post(WM_MOUSEMOVE, keys);
+		Check(!ViewerInputPending(), "hover keeps VSR and NR");
+		take(WM_MOUSEMOVE);
+	}
+	for (const auto button : {
+			MK_LBUTTON, MK_MBUTTON, MK_RBUTTON, MK_XBUTTON1, MK_XBUTTON2 }) {
+		post(WM_MOUSEMOVE, button | MK_SHIFT);
+		Check(ViewerInputPending(), "drag yields");
+		take(WM_MOUSEMOVE);
+	}
+	for (const auto type : {
+			WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_RBUTTONDOWN,
+			WM_XBUTTONUP, WM_MOUSEWHEEL, WM_MOUSEHWHEEL, WM_KEYDOWN, WM_KEYUP }) {
+		post(WM_MOUSEMOVE, 0);
+		post(type, (type == WM_KEYDOWN) ? VK_RIGHT : 0);
+		Check(ViewerInputPending(), "hover cannot mask a click, wheel or seek");
+		take(WM_MOUSEMOVE);
+		take(type);
+	}
+	Check(!ViewerInputPending(), "resume after handling input");
+#endif // _WIN32
+}
 
 ViewerControlMetrics BarMetrics(int barWidth) {
 	return {
@@ -408,6 +444,7 @@ int main() {
 	TestSignatureAndPath();
 	TestGate();
 	TestCreateBudgetAndHdrPlace();
+	TestViewerInput();
 	TestEnhanceBar();
 	TestCacheKey();
 	TestHistory();
