@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+class QPainter;
+
 template <typename Object>
 class object_ptr;
 
@@ -28,6 +30,7 @@ class SavedStarGiftId;
 struct StarGift;
 struct UniqueGift;
 struct GiftUpgradeSpinner;
+struct GiftAttributeId;
 } // namespace Data
 
 namespace HistoryView {
@@ -144,6 +147,9 @@ struct UniqueGiftCoverActions {
 	Fn<std::vector<Ui::UniqueGiftCoverAction>(
 		not_null<Ui::GenericBox*>)> extra;
 	Fn<void(not_null<Ui::GenericBox*>)> aboveButtons;
+	Fn<void(Data::GiftAttributeId, QString)> filterByAttribute;
+	Fn<void(Fn<void(not_null<PeerData*> to, Fn<void()> sent)> buy)> sendAsGift;
+	bool allowOffers = true;
 };
 
 [[nodiscard]] rpl::producer<CreditsAmount> UniqueGiftResalePrice(
@@ -172,7 +178,8 @@ void GenericCreditsEntryBody(
 	const Data::CreditsHistoryEntry &e,
 	const Data::SubscriptionEntry &s,
 	std::shared_ptr<Data::GiftUpgradeSpinner> upgradeSpinner,
-	CreditsEntryBoxStyleOverrides st = {});
+	CreditsEntryBoxStyleOverrides st = {},
+	std::shared_ptr<const UniqueGiftCoverActions> actions = nullptr);
 void UniqueGiftValueBox(
 	not_null<Ui::GenericBox*> box,
 	std::shared_ptr<ChatHelpers::Show> show,
@@ -244,7 +251,7 @@ void ShowRefundInfoBox(
 
 [[nodiscard]] object_ptr<Ui::RpWidget> GenericEntryPhoto(
 	not_null<Ui::RpWidget*> parent,
-	Fn<Fn<void(Painter &, int, int, int, int)>(Fn<void()> update)> callback,
+	Fn<Fn<void(QPainter &, int, int, int, int)>(Fn<void()> update)> callback,
 	int photoSize);
 
 [[nodiscard]] object_ptr<Ui::RpWidget> HistoryEntryPhoto(

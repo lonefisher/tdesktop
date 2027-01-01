@@ -15,15 +15,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/background_preview_box.h"
 #include "boxes/connection_box.h"
 #include "boxes/reactions_settings_box.h"
-#include "boxes/stickers_box.h"
-#include "chat_helpers/emoji_sets_manager.h"
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "core/file_utilities.h"
 #include "data/data_cloud_themes.h"
-#include "data/data_file_origin.h"
 #include "data/data_message_reactions.h"
-#include "data/data_peer_values.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
 #include "dialogs/ui/dialogs_quick_action_context.h"
@@ -39,6 +35,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/sections/settings_main.h"
 #include "settings/sections/settings_privacy_security.h"
 #include "settings/sections/settings_shortcuts.h"
+#include "settings/sections/settings_silent_send.h"
+#include "settings/sections/settings_stickers.h"
 #include "settings/settings_builder.h"
 #include "settings/settings_common_session.h"
 #include "storage/localstorage.h"
@@ -49,13 +47,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/chat/attach/attach_extensions.h"
 #include "ui/chat/chat_style.h"
 #include "ui/chat/chat_theme.h"
+#include "ui/effects/animation_value_f.h"
+#include "ui/effects/animations.h"
+#include "ui/effects/premium_3d_support.h"
 #include "ui/effects/radial_animation.h"
 #include "ui/image/image.h"
 #include "ui/layers/generic_box.h"
 #include "ui/style/style_palette_colorizer.h"
-#include "ui/toast/toast.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
+#include "ui/widgets/menu/menu_item_base.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/color_editor.h"
@@ -81,8 +82,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_settings.h"
 #include "styles/style_window.h"
 
-#include <QAction>
-
 namespace Settings {
 namespace {
 
@@ -90,6 +89,12 @@ using namespace Builder;
 
 const auto kSchemesList = Window::Theme::EmbeddedThemes();
 constexpr auto kCustomColorButtonParts = 7;
+constexpr auto kChatStyleLinesOpacity = 0.6;
+constexpr auto kChatStyleSlideDuration = crl::time(400);
+constexpr auto kChatStyleLines = std::array{
+	std::array{ 0.35, 1., 0.7 },
+	std::array{ 0.3, 0.9, 0.7 },
+};
 
 [[nodiscard]] bool IsSystemAccentColorSupported() {
 	return Window::Theme::SystemAccentColor().has_value();
@@ -104,7 +109,7 @@ public:
 
 	void show(Type type);
 
-	[[nodiscard]] Ui::RpWidget *editButton() const;
+	[[nodiscard]] Ui::AbstractButton *editButton() const;
 	rpl::producer<QColor> selected() const;
 
 private:
@@ -120,7 +125,7 @@ private:
 		rpl::producer<> clicks() const;
 		bool selected() const;
 		QColor color() const;
-		Ui::RpWidget *widget() const;
+		Ui::AbstractButton *widget() const;
 
 	private:
 		void paint();
@@ -226,13 +231,13 @@ QColor ColorsPalette::Button::color() const {
 	return _colors.front();
 }
 
-Ui::RpWidget *ColorsPalette::Button::widget() const {
+Ui::AbstractButton *ColorsPalette::Button::widget() const {
 	return const_cast<Ui::AbstractButton*>(&_widget);
 }
 
 void ColorsPalette::Button::paint() {
 	auto p = QPainter(&_widget);
-	PainterHighQualityEnabler hq(p);
+	auto hq = PainterHighQualityEnabler(p);
 
 	if (_colors.size() == 1) {
 		PaintRoundColorButton(
@@ -259,7 +264,7 @@ ColorsPalette::ColorsPalette(not_null<Ui::VerticalLayout*> container)
 	}, inner->lifetime());
 }
 
-Ui::RpWidget *ColorsPalette::editButton() const {
+Ui::AbstractButton *ColorsPalette::editButton() const {
 	return _buttons.empty() ? nullptr : _buttons.back()->widget();
 }
 
@@ -513,7 +518,7 @@ void BackgroundRow::paintEvent(QPaintEvent *e) {
 		p.setBrush(st::radialBg);
 
 		{
-			PainterHighQualityEnabler hq(p);
+			auto hq = PainterHighQualityEnabler(p);
 			p.drawEllipse(inner);
 		}
 
@@ -647,7 +652,7 @@ void BackgroundRow::updateImage() {
 			return result;
 		}
 		auto p = QPainter(&result);
-		PainterHighQualityEnabler hq(p);
+		auto hq = PainterHighQualityEnabler(p);
 		const auto w = prepared.width();
 		const auto h = prepared.height();
 		const auto s = std::min(w, h);
@@ -722,17 +727,19 @@ void BuildThemeOptionsSection(SectionBuilder &builder) {
 	const auto controller = builder.controller();
 	const auto highlights = builder.highlights();
 
-	builder.add([controller, highlights](const WidgetContext &ctx) {
-		SetupThemeOptions(controller, ctx.container.get(), highlights);
-		return SectionBuilder::WidgetToAdd{};
-	}, [] {
-		return SearchEntry{
-			.id = u"chat/themes"_q,
-			.title = tr::lng_settings_themes(tr::now),
-			.keywords = { u"themes"_q, u"appearance"_q, u"dark"_q, u"light"_q },
-			.icon = { &st::menuIconPalette },
-		};
+	builder.addSkip(st::settingsPrivacySkip);
+	builder.addSubsectionTitle({
+		.id = u"chat/themes"_q,
+		.title = tr::lng_settings_themes(),
+		.keywords = { u"themes"_q, u"appearance"_q, u"dark"_q, u"light"_q },
+		.icon = { &st::menuIconPalette },
 	});
+	builder.addSkip(st::settingsThemesTopSkip);
+	builder.add([controller, highlights](const WidgetContext &ctx) {
+		SetupDefaultThemes(&controller->window(), ctx.container, highlights);
+		return SectionBuilder::WidgetToAdd{};
+	});
+	builder.addSkip();
 
 	builder.add(nullptr, [] {
 		return SearchEntry{
@@ -762,16 +769,17 @@ void BuildThemeOptionsSection(SectionBuilder &builder) {
 void BuildThemeSettingsSection(SectionBuilder &builder) {
 	const auto controller = builder.controller();
 
+	builder.addDivider();
+	builder.addSkip(st::settingsPrivacySkip);
+	builder.addSubsectionTitle({
+		.id = u"chat/peer-color"_q,
+		.title = tr::lng_settings_theme_settings(),
+		.keywords = { u"color"_q, u"profile"_q, u"name"_q },
+		.icon = { &st::menuIconChangeColors },
+	});
 	builder.add([controller](const WidgetContext &ctx) {
 		SetupThemeSettings(controller, ctx.container.get(), ctx.highlights);
 		return SectionBuilder::WidgetToAdd{};
-	}, [] {
-		return SearchEntry{
-			.id = u"chat/peer-color"_q,
-			.title = tr::lng_settings_theme_settings(tr::now),
-			.keywords = { u"color"_q, u"profile"_q, u"name"_q },
-			.icon = { &st::menuIconChangeColors },
-		};
 	});
 
 	builder.add(nullptr, [] {
@@ -809,53 +817,346 @@ void BuildCloudThemesSection(SectionBuilder &builder) {
 	});
 }
 
+[[nodiscard]] int ChatStyleRing() {
+	return st::settingsChatStyleOutlineSkip + st::settingsThemeOutlineWidth;
+}
+
+[[nodiscard]] int ChatStylePillWidth(const QString &text) {
+	const auto &padding = st::settingsChatStyleLabelPadding;
+	return padding.left() + st::semiboldFont->width(text) + padding.right();
+}
+
+[[nodiscard]] int ChatStylePillHeight() {
+	const auto &padding = st::settingsChatStyleLabelPadding;
+	return padding.top() + st::semiboldFont->height + padding.bottom();
+}
+
+[[nodiscard]] float64 ChatStyleSlideProgress(
+		float64 delta,
+		float64 progress) {
+	return delta * Ui::Premium::CubicBezier(0.25, 0.1, 0.25, 1., progress);
+}
+
+class ChatStyleCard final : public Ui::AbstractButton {
+public:
+	using Ui::AbstractButton::AbstractButton;
+
+	void setActive(bool active);
+	[[nodiscard]] bool active() const;
+
+	Ui::AccessibilityState accessibilityState() const override;
+
+private:
+	bool _active = false;
+
+};
+
+void ChatStyleCard::setActive(bool active) {
+	if (_active == active) {
+		return;
+	}
+	_active = active;
+	accessibilityStateChanged({ .checked = true });
+}
+
+bool ChatStyleCard::active() const {
+	return _active;
+}
+
+Ui::AccessibilityState ChatStyleCard::accessibilityState() const {
+	auto result = AbstractButton::accessibilityState();
+	result.checkable = true;
+	result.checked = _active;
+	return result;
+}
+
+void PaintChatStyleCard(
+		QPainter &p,
+		QRect card,
+		bool bubbles,
+		float64 emphasis) {
+	const auto size = st::settingsChatStylePreviewSize;
+	const auto field = QRect(
+		QPoint(
+			card.x() + (card.width() - size.width()) / 2,
+			card.y() + ChatStyleRing()),
+		size);
+	const auto radius = st::settingsChatStylePreviewRadius;
+	if (emphasis > 0.) {
+		const auto outline = st::settingsThemeOutlineWidth;
+		const auto shift = st::settingsChatStyleOutlineSkip + outline / 2.;
+		auto pen = st::windowBgActive->p;
+		pen.setWidthF(outline);
+		p.setOpacity(emphasis);
+		p.setPen(pen);
+		p.setBrush(Qt::NoBrush);
+		p.drawRoundedRect(
+			QRectF(field).marginsAdded({ shift, shift, shift, shift }),
+			radius + shift,
+			radius + shift);
+		p.setOpacity(1.);
+	}
+	p.setPen(Qt::NoPen);
+	p.setBrush(anim::brush(
+		bubbles ? st::windowBgRipple : st::windowBgOver,
+		bubbles ? st::lightButtonBgRipple : st::lightButtonBgOver,
+		emphasis));
+	p.drawRoundedRect(field, radius, radius);
+
+	const auto &padding = st::settingsChatStylePadding;
+	const auto &bubblePadding = st::settingsChatStyleBubblePadding;
+	const auto line = st::settingsChatStyleLine;
+	const auto lineSkip = st::settingsChatStyleLineSkip;
+	const auto dot = st::settingsChatStyleDot;
+	const auto bubbleRadius = st::settingsChatStyleBubbleRadius;
+	const auto bubbleHeight = bubblePadding.top()
+		+ 3 * line
+		+ 2 * lineSkip
+		+ bubblePadding.bottom();
+	const auto dotLeft = field.x() + padding.left();
+	const auto bubbleLeft = dotLeft + dot + st::settingsChatStyleDotSkip;
+	const auto linesLeft = bubbleLeft + bubblePadding.left();
+	const auto linesWidth = field.x()
+		+ field.width()
+		- padding.right()
+		- bubblePadding.right()
+		- linesLeft;
+	const auto rowSkip = field.height()
+		- padding.top()
+		- padding.bottom()
+		- 2 * bubbleHeight;
+	const auto lineBrush = anim::brush(
+		st::windowSubTextFg,
+		st::windowBgActive,
+		emphasis);
+	auto top = field.y() + padding.top();
+	for (const auto &lengths : kChatStyleLines) {
+		if (bubbles) {
+			p.setBrush(st::msgInBg);
+			const auto bubbleWidth = bubblePadding.left()
+				+ int(linesWidth * ranges::max(lengths))
+				+ bubblePadding.right();
+			const auto bubble = QRect(
+				bubbleLeft,
+				top,
+				bubbleWidth,
+				bubbleHeight);
+			p.drawRoundedRect(bubble, bubbleRadius, bubbleRadius);
+			// the tail corner toward the avatar
+			p.drawRect(
+				bubble.x(),
+				bubble.y() + bubble.height() - bubbleRadius,
+				bubbleRadius,
+				bubbleRadius);
+			p.drawEllipse(dotLeft, top + bubbleHeight - dot, dot, dot);
+		}
+		p.setOpacity(kChatStyleLinesOpacity);
+		p.setBrush(lineBrush);
+		if (!bubbles) {
+			p.drawEllipse(dotLeft, top + (bubbleHeight - dot) / 2, dot, dot);
+		}
+		auto y = top + bubblePadding.top();
+		for (const auto length : lengths) {
+			p.drawRoundedRect(
+				QRect(linesLeft, y, int(linesWidth * length), line),
+				line / 2.,
+				line / 2.);
+			y += line + lineSkip;
+		}
+		p.setOpacity(1.);
+		top += bubbleHeight + rowSkip;
+	}
+}
+
+void PaintChatStyleLabels(
+		QPainter &p,
+		not_null<const ChatStyleCard*> plain,
+		not_null<const ChatStyleCard*> bubbles,
+		float64 progress) {
+	const auto plainLabel = plain->accessibleName();
+	const auto bubblesLabel = bubbles->accessibleName();
+	const auto height = ChatStylePillHeight();
+	const auto pillRect = [&](QRect card, const QString &label) {
+		const auto width = ChatStylePillWidth(label);
+		return QRect(
+			card.x() + (card.width() - width) / 2,
+			card.y() + card.height() - height,
+			width,
+			height);
+	};
+	const auto from = pillRect(plain->geometry(), plainLabel);
+	const auto to = pillRect(bubbles->geometry(), bubblesLabel);
+	const auto &padding = st::settingsChatStyleLabelPadding;
+	const auto &font = st::semiboldFont;
+	const auto baseline = from.y() + padding.top() + font->ascent;
+	const auto paintLabels = [&](const style::color &color) {
+		p.setPen(color);
+		p.drawText(from.x() + padding.left(), baseline, plainLabel);
+		p.drawText(to.x() + padding.left(), baseline, bubblesLabel);
+	};
+	auto pill = QPainterPath();
+	pill.addRoundedRect(
+		anim::interpolatedRectF(from, to, progress),
+		height / 2.,
+		height / 2.);
+	auto outside = QPainterPath();
+	outside.addRect(plain->geometry().united(bubbles->geometry()));
+	outside.addPath(pill);
+
+	p.setFont(font);
+	p.fillPath(pill, st::windowBgActive);
+	p.save();
+	p.setClipPath(outside);
+	paintLabels(st::windowBoldFg);
+	p.setClipPath(pill);
+	paintLabels(st::windowFgActive);
+	p.restore();
+}
+
+[[nodiscard]] not_null<ChatStyleCard*> CreateChatStyleCard(
+		not_null<Ui::RpWidget*> parent,
+		bool bubbles) {
+	const auto result = Ui::CreateChild<ChatStyleCard>(parent.get());
+	result->setIsListItem(true);
+	(bubbles
+		? tr::lng_settings_chat_style_bubbles()
+		: tr::lng_settings_chat_style_plain()
+	) | rpl::on_next([=](const QString &text) {
+		const auto footprint = st::settingsChatStylePreviewSize.width()
+			+ 2 * ChatStyleRing();
+		result->setAccessibleName(text);
+		result->resize(
+			std::max(footprint, ChatStylePillWidth(text)),
+			parent->height());
+		parent->update();
+	}, result->lifetime());
+	result->setClickedCallback([=] {
+		Core::App().settings().setPlainMode(!bubbles);
+	});
+	return result;
+}
+
+[[nodiscard]] object_ptr<Ui::RpWidget> CreateChatStyleChooser(
+		not_null<Ui::VerticalLayout*> container) {
+	const auto ring = ChatStyleRing();
+	const auto size = st::settingsChatStylePreviewSize;
+	const auto height = size.height()
+		+ 2 * ring
+		+ st::settingsChatStyleLabelSkip
+		+ ChatStylePillHeight();
+	auto result = object_ptr<Ui::FixedHeightWidget>(container, height);
+	const auto raw = result.data();
+	const auto plain = CreateChatStyleCard(raw, false);
+	const auto bubbles = CreateChatStyleCard(raw, true);
+	const auto footprint = size.width() + 2 * ring;
+	const auto shift = (footprint + st::settingsChatStyleSkip) / 2;
+	rpl::combine(
+		raw->widthValue(),
+		plain->widthValue(),
+		bubbles->widthValue()
+	) | rpl::on_next([=](int width, int plainWidth, int bubblesWidth) {
+		plain->moveToLeft(width / 2 - shift - plainWidth / 2, 0, width);
+		bubbles->moveToLeft(width / 2 + shift - bubblesWidth / 2, 0, width);
+	}, raw->lifetime());
+
+	const auto slide = raw->lifetime().make_state<Ui::Animations::Simple>();
+	const auto &settings = Core::App().settings();
+	settings.plainModeValue() | rpl::combine_previous(
+		settings.plainMode()
+	) | rpl::on_next([=](bool wasPlain, bool isPlain) {
+		plain->setActive(isPlain);
+		bubbles->setActive(!isPlain);
+		if (wasPlain != isPlain) {
+			slide->start(
+				[=] { raw->update(); },
+				wasPlain ? 0. : 1.,
+				isPlain ? 0. : 1.,
+				kChatStyleSlideDuration,
+				ChatStyleSlideProgress,
+				Ui::Animations::Simple::Tracking::None);
+		}
+	}, raw->lifetime());
+
+	raw->paintOn([=](QPainter &p) {
+		auto hq = PainterHighQualityEnabler(p);
+		const auto progress = slide->value(bubbles->active() ? 1. : 0.);
+		PaintChatStyleCard(p, plain->geometry(), false, 1. - progress);
+		PaintChatStyleCard(p, bubbles->geometry(), true, progress);
+		PaintChatStyleLabels(p, plain, bubbles, progress);
+	});
+	return result;
+}
+
+void BuildPlainModeSection(SectionBuilder &builder) {
+	builder.addDivider();
+	builder.addSkip(st::settingsThemesTopSkip);
+	builder.addControl({
+		.factory = CreateChatStyleChooser,
+		.id = u"chat/plain-mode"_q,
+		.title = tr::lng_settings_plain_mode(),
+		.keywords = { u"plain"_q, u"bubbles"_q },
+	});
+	builder.addSkip(st::settingsThemesTopSkip);
+	builder.addDivider();
+}
+
 void BuildChatBackgroundSection(SectionBuilder &builder) {
 	const auto controller = builder.controller();
 	const auto highlights = builder.highlights();
+	if (!controller && Core::App().settings().plainMode()) {
+		return;
+	}
 
-	builder.add([controller, highlights](const WidgetContext &ctx) {
-		SetupChatBackground(controller, ctx.container.get(), highlights);
-		return SectionBuilder::WidgetToAdd{};
-	}, [] {
-		return SearchEntry{
+	builder.scope([&] {
+		builder.addSkip();
+		builder.addSubsectionTitle({
 			.id = u"chat/wallpapers"_q,
-			.title = tr::lng_settings_section_background(tr::now),
+			.title = tr::lng_settings_section_background(),
 			.keywords = { u"background"_q, u"wallpaper"_q, u"image"_q },
 			.icon = { &st::menuIconPhoto },
-		};
-	});
+		});
+		builder.add([controller, highlights](const WidgetContext &ctx) {
+			SetupChatBackground(controller, ctx.container.get(), highlights);
+			return SectionBuilder::WidgetToAdd{};
+		});
 
-	builder.add(nullptr, [] {
-		return SearchEntry{
-			.id = u"chat/wallpapers-set"_q,
-			.title = tr::lng_settings_bg_from_gallery(tr::now),
-			.keywords = { u"gallery"_q, u"wallpaper"_q },
-		};
-	});
+		builder.add(nullptr, [] {
+			return SearchEntry{
+				.id = u"chat/wallpapers-set"_q,
+				.title = tr::lng_settings_bg_from_gallery(tr::now),
+				.keywords = { u"gallery"_q, u"wallpaper"_q },
+			};
+		});
 
-	builder.add(nullptr, [] {
-		return SearchEntry{
-			.id = u"chat/wallpapers-choose-photo"_q,
-			.title = tr::lng_settings_bg_from_file(tr::now),
-			.keywords = { u"file"_q, u"photo"_q, u"upload"_q },
-		};
-	});
+		builder.add(nullptr, [] {
+			return SearchEntry{
+				.id = u"chat/wallpapers-choose-photo"_q,
+				.title = tr::lng_settings_bg_from_file(tr::now),
+				.keywords = { u"file"_q, u"photo"_q, u"upload"_q },
+			};
+		});
 
-	builder.add(nullptr, [] {
-		return SearchEntry{
-			.id = u"chat/adaptive-layout"_q,
-			.title = tr::lng_settings_adaptive_wide(tr::now),
-			.keywords = { u"adaptive"_q, u"wide"_q, u"layout"_q },
-			.checkIcon = Core::App().settings().adaptiveForWide()
-				? SearchEntryCheckIcon::Checked
-				: SearchEntryCheckIcon::Unchecked,
-		};
-	});
+		builder.add(nullptr, [] {
+			return SearchEntry{
+				.id = u"chat/adaptive-layout"_q,
+				.title = tr::lng_settings_adaptive_wide(tr::now),
+				.keywords = { u"adaptive"_q, u"wide"_q, u"layout"_q },
+				.checkIcon = Core::App().settings().adaptiveForWide()
+					? SearchEntryCheckIcon::Checked
+					: SearchEntryCheckIcon::Unchecked,
+			};
+		});
+
+		builder.addDivider();
+	}, Core::App().settings().plainModeValue(
+	) | rpl::map(!rpl::mappers::_1));
 }
 
 void BuildChatListQuickActionSection(SectionBuilder &builder) {
 	const auto controller = builder.controller();
 
+	builder.addSkip();
+	builder.addSubsectionTitle(tr::lng_settings_quick_dialog_action_title());
 	builder.add([controller](const WidgetContext &ctx) {
 		SetupChatListQuickAction(controller, ctx.container.get(), ctx.highlights);
 		return SectionBuilder::WidgetToAdd{};
@@ -868,120 +1169,19 @@ void BuildChatListQuickActionSection(SectionBuilder &builder) {
 	});
 }
 
-void BuildStickersEmojiSection(SectionBuilder &builder) {
-	const auto controller = builder.controller();
-	const auto highlights = builder.highlights();
-
-	builder.add([controller, highlights](const WidgetContext &ctx) {
-		SetupStickersEmoji(controller, ctx.container.get(), highlights);
-		return SectionBuilder::WidgetToAdd{};
-	}, [] {
-		return SearchEntry{
-			.id = u"chat/stickers-emoji"_q,
-			.title = tr::lng_settings_stickers_emoji(tr::now),
-			.keywords = { u"stickers"_q, u"emoji"_q },
-			.icon = { &st::menuIconStickers },
-		};
-	});
-
-	builder.add(nullptr, [] {
-		return SearchEntry{
-			.id = u"chat/large-emoji"_q,
-			.title = tr::lng_settings_large_emoji(tr::now),
-			.keywords = { u"large"_q, u"emoji"_q, u"big"_q },
-			.checkIcon = Core::App().settings().largeEmoji()
-				? SearchEntryCheckIcon::Checked
-				: SearchEntryCheckIcon::Unchecked,
-		};
-	});
-
-	builder.add(nullptr, [] {
-		return SearchEntry{
-			.id = u"chat/replace-emoji"_q,
-			.title = tr::lng_settings_replace_emojis(tr::now),
-			.keywords = { u"replace"_q, u"emoji"_q, u"convert"_q },
-			.checkIcon = Core::App().settings().replaceEmoji()
-				? SearchEntryCheckIcon::Checked
-				: SearchEntryCheckIcon::Unchecked,
-		};
-	});
-
-	builder.add(nullptr, [] {
-		return SearchEntry{
-			.id = u"chat/suggest-emoji"_q,
-			.title = tr::lng_settings_suggest_emoji(tr::now),
-			.keywords = { u"suggest"_q, u"emoji"_q, u"autocomplete"_q },
-			.checkIcon = Core::App().settings().suggestEmoji()
-				? SearchEntryCheckIcon::Checked
-				: SearchEntryCheckIcon::Unchecked,
-		};
-	});
-
-	builder.add(nullptr, [] {
-		return SearchEntry{
-			.id = u"chat/suggest-animated-emoji"_q,
-			.title = tr::lng_settings_suggest_animated_emoji(tr::now),
-			.keywords = { u"animated"_q, u"emoji"_q, u"premium"_q },
-			.checkIcon = Core::App().settings().suggestAnimatedEmoji()
-				? SearchEntryCheckIcon::Checked
-				: SearchEntryCheckIcon::Unchecked,
-		};
-	});
-
-	builder.add(nullptr, [] {
-		return SearchEntry{
-			.id = u"chat/suggest-by-emoji"_q,
-			.title = tr::lng_settings_suggest_by_emoji(tr::now),
-			.keywords = { u"suggest"_q, u"stickers"_q, u"emoji"_q },
-			.checkIcon = Core::App().settings().suggestStickersByEmoji()
-				? SearchEntryCheckIcon::Checked
-				: SearchEntryCheckIcon::Unchecked,
-		};
-	});
-
-	builder.add(nullptr, [] {
-		return SearchEntry{
-			.id = u"chat/loop-stickers"_q,
-			.title = tr::lng_settings_loop_stickers(tr::now),
-			.keywords = { u"loop"_q, u"stickers"_q, u"animated"_q },
-			.checkIcon = Core::App().settings().loopAnimatedStickers()
-				? SearchEntryCheckIcon::Checked
-				: SearchEntryCheckIcon::Unchecked,
-		};
-	});
-
-	builder.add(nullptr, [] {
-		return SearchEntry{
-			.id = u"chat/my-stickers"_q,
-			.title = tr::lng_stickers_you_have(tr::now),
-			.keywords = { u"stickers"_q, u"manage"_q, u"installed"_q },
-			.icon = { &st::menuIconStickers },
-		};
-	});
-
-	builder.add(nullptr, [] {
-		return SearchEntry{
-			.id = u"chat/emoji-sets"_q,
-			.title = tr::lng_emoji_manage_sets(tr::now),
-			.keywords = { u"emoji"_q, u"sets"_q, u"manage"_q },
-			.icon = { &st::menuIconEmoji },
-		};
-	});
-}
-
 void BuildMessagesSection(SectionBuilder &builder) {
 	const auto controller = builder.controller();
 	const auto highlights = builder.highlights();
 
+	builder.addSkip();
+	builder.addSubsectionTitle({
+		.id = u"chat/messages"_q,
+		.title = tr::lng_settings_messages(),
+		.keywords = { u"messages"_q, u"send"_q, u"enter"_q },
+	});
 	builder.add([controller, highlights](const WidgetContext &ctx) {
 		SetupMessages(controller, ctx.container.get(), highlights);
 		return SectionBuilder::WidgetToAdd{};
-	}, [] {
-		return SearchEntry{
-			.id = u"chat/messages"_q,
-			.title = tr::lng_settings_messages(tr::now),
-			.keywords = { u"messages"_q, u"send"_q, u"enter"_q },
-		};
 	});
 
 	builder.add(nullptr, [] {
@@ -1027,10 +1227,10 @@ void BuildSensitiveContentSection(SectionBuilder &builder) {
 	const auto controller = builder.controller();
 	const auto highlights = builder.highlights();
 
+	builder.addDivider();
 	builder.add([controller, highlights](const WidgetContext &ctx) {
 		auto updateOnTick = rpl::single(
 		) | rpl::then(base::timer_each(60 * crl::time(1000)));
-		Ui::AddDivider(ctx.container.get());
 		SetupSensitiveContent(
 			controller,
 			ctx.container.get(),
@@ -1048,7 +1248,6 @@ void BuildSensitiveContentSection(SectionBuilder &builder) {
 
 void BuildArchiveSection(SectionBuilder &builder) {
 	const auto controller = builder.controller();
-	const auto showOther = builder.showOther();
 	const auto session = builder.session();
 
 	builder.addSkip();
@@ -1227,10 +1426,16 @@ void BuildChatSectionContent(SectionBuilder &builder) {
 	BuildThemeOptionsSection(builder);
 	BuildThemeSettingsSection(builder);
 	BuildCloudThemesSection(builder);
+	BuildPlainModeSection(builder);
 	BuildChatBackgroundSection(builder);
 	BuildChatListQuickActionSection(builder);
-	BuildStickersEmojiSection(builder);
 	BuildMessagesSection(builder);
+	builder.addSectionButton({
+		.title = tr::lng_settings_stickers_emoji(),
+		.targetSection = StickersId(),
+		.icon = { &st::menuIconStickers },
+	});
+	builder.addSkip();
 	BuildSensitiveContentSection(builder);
 	BuildArchiveSection(builder);
 	BuildSupportSection(builder);
@@ -1315,213 +1520,10 @@ void PaintRoundColorButton(
 	}
 }
 
-void SetupStickersEmoji(
-		not_null<Window::SessionController*> controller,
-		not_null<Ui::VerticalLayout*> container,
-		HighlightRegistry *highlights) {
-	Ui::AddSkip(container);
-
-	const auto title = Ui::AddSubsectionTitle(
-		container,
-		tr::lng_settings_stickers_emoji());
-	if (highlights) {
-		highlights->push_back({ u"chat/stickers-emoji"_q, {
-			title.get(),
-			SubsectionTitleHighlight(),
-		} });
-	}
-
-	const auto session = &controller->session();
-
-	auto wrap = object_ptr<Ui::VerticalLayout>(container);
-	const auto inner = wrap.data();
-	container->add(object_ptr<Ui::OverrideMargins>(
-		container,
-		std::move(wrap),
-		QMargins(0, 0, 0, st::settingsCheckbox.margin.bottom())));
-
-	const auto checkbox = [&](const QString &label, bool checked) {
-		return object_ptr<Ui::Checkbox>(
-			container,
-			label,
-			checked,
-			st::settingsCheckbox);
-	};
-	const auto addWithReturn = [&](
-			const QString &label,
-			bool checked,
-			auto &&handle) {
-		const auto result = inner->add(
-			checkbox(label, checked),
-			st::settingsCheckboxPadding);
-		result->checkedChanges(
-		) | rpl::on_next(
-			std::move(handle),
-			inner->lifetime());
-		return result;
-	};
-	const auto addSliding = [&](
-			const QString &label,
-			bool checked,
-			auto &&handle,
-			rpl::producer<bool> shown) {
-		const auto wrap = inner->add(
-			object_ptr<Ui::SlideWrap<Ui::Checkbox>>(
-				inner,
-				checkbox(label, checked),
-				st::settingsCheckboxPadding));
-		wrap->setDuration(0)->toggleOn(std::move(shown))->entity()->checkedChanges(
-		) | rpl::on_next(
-			std::move(handle),
-			inner->lifetime());
-		return wrap->entity();
-	};
-
-	const auto largeEmoji = addWithReturn(
-		tr::lng_settings_large_emoji(tr::now),
-		Core::App().settings().largeEmoji(),
-		[=](bool checked) {
-			Core::App().settings().setLargeEmoji(checked);
-			Core::App().saveSettingsDelayed();
-		});
-	if (highlights) {
-		highlights->push_back({ u"chat/large-emoji"_q, {
-			largeEmoji,
-			{ .radius = st::boxRadius }
-		} });
-	}
-
-	const auto replaceEmoji = addWithReturn(
-		tr::lng_settings_replace_emojis(tr::now),
-		Core::App().settings().replaceEmoji(),
-		[=](bool checked) {
-			Core::App().settings().setReplaceEmoji(checked);
-			Core::App().saveSettingsDelayed();
-		});
-	if (highlights) {
-		highlights->push_back({ u"chat/replace-emoji"_q, {
-			replaceEmoji,
-			{ .radius = st::boxRadius },
-		} });
-	}
-
-	const auto suggestEmoji = inner->lifetime().make_state<
-		rpl::variable<bool>
-	>(Core::App().settings().suggestEmoji());
-	const auto suggestEmojiCheckbox = addWithReturn(
-		tr::lng_settings_suggest_emoji(tr::now),
-		Core::App().settings().suggestEmoji(),
-		[=](bool checked) {
-			*suggestEmoji = checked;
-			Core::App().settings().setSuggestEmoji(checked);
-			Core::App().saveSettingsDelayed();
-		});
-	if (highlights) {
-		highlights->push_back({ u"chat/suggest-emoji"_q, {
-			suggestEmojiCheckbox,
-			{ .radius = st::boxRadius },
-		} });
-	}
-
-	using namespace rpl::mappers;
-	const auto suggestAnimated = addSliding(
-		tr::lng_settings_suggest_animated_emoji(tr::now),
-		Core::App().settings().suggestAnimatedEmoji(),
-		[=](bool checked) {
-			Core::App().settings().setSuggestAnimatedEmoji(checked);
-			Core::App().saveSettingsDelayed();
-		},
-		rpl::combine(
-			Data::AmPremiumValue(session),
-			suggestEmoji->value(),
-			_1 && _2));
-	if (highlights) {
-		highlights->push_back({ u"chat/suggest-animated-emoji"_q, {
-			suggestAnimated,
-			{ .radius = st::boxRadius }
-		} });
-	}
-
-	const auto suggestByEmoji = addWithReturn(
-		tr::lng_settings_suggest_by_emoji(tr::now),
-		Core::App().settings().suggestStickersByEmoji(),
-		[=](bool checked) {
-			Core::App().settings().setSuggestStickersByEmoji(checked);
-			Core::App().saveSettingsDelayed();
-		});
-	if (highlights) {
-		highlights->push_back({ u"chat/suggest-by-emoji"_q, {
-			suggestByEmoji,
-			{ .radius = st::boxRadius },
-		} });
-	}
-
-	const auto loopStickers = addWithReturn(
-		tr::lng_settings_loop_stickers(tr::now),
-		Core::App().settings().loopAnimatedStickers(),
-		[=](bool checked) {
-			Core::App().settings().setLoopAnimatedStickers(checked);
-			Core::App().saveSettingsDelayed();
-		});
-	if (highlights) {
-		highlights->push_back({ u"chat/loop-stickers"_q, {
-			loopStickers,
-			{ .radius = st::boxRadius },
-		} });
-	}
-
-	const auto stickersButton = AddButtonWithIcon(
-		container,
-		tr::lng_stickers_you_have(),
-		st::settingsButton,
-		{ &st::menuIconStickers });
-	stickersButton->addClickHandler([=] {
-		controller->show(Box<StickersBox>(
-			controller->uiShow(),
-			StickersBox::Section::Installed));
-	});
-	if (highlights) {
-		highlights->push_back({ u"chat/my-stickers"_q, {
-			stickersButton.get(),
-			{ .rippleShape = true },
-		} });
-	}
-
-	const auto emojiSetsButton = AddButtonWithIcon(
-		container,
-		tr::lng_emoji_manage_sets(),
-		st::settingsButton,
-		{ &st::menuIconEmoji });
-	emojiSetsButton->addClickHandler([=] {
-		controller->show(Box<Ui::Emoji::ManageSetsBox>(session));
-	});
-	if (highlights) {
-		highlights->push_back({ u"chat/emoji-sets"_q, {
-			emojiSetsButton.get(),
-			{ .rippleShape = true },
-		} });
-	}
-
-	Ui::AddSkip(container, st::settingsCheckboxesSkip);
-}
-
 void SetupMessages(
 		not_null<Window::SessionController*> controller,
 		not_null<Ui::VerticalLayout*> container,
 		HighlightRegistry *highlights) {
-	Ui::AddDivider(container);
-	Ui::AddSkip(container);
-
-	const auto title = Ui::AddSubsectionTitle(
-		container,
-		tr::lng_settings_messages());
-	if (highlights) {
-		highlights->push_back({ u"chat/messages"_q, {
-			title.get(),
-			SubsectionTitleHighlight(),
-		} });
-	}
-
 	Ui::AddSkip(container, st::settingsSendTypeSkip);
 
 	using SendByType = Ui::InputSubmitSettings;
@@ -1546,22 +1548,32 @@ void SetupMessages(
 				value,
 				text,
 				st::settingsSendType),
-			st::settingsSendTypePadding);
+			st::settingsSendKeyPadding);
 	};
 	const auto sendEnter = addSend(
 		SendByType::Enter,
 		tr::lng_settings_send_enter(tr::now));
 	if (highlights) {
 		highlights->push_back({ u"chat/send-enter"_q, {
-			sendEnter,
-			{ .radius = st::boxRadius },
+			.widget = sendEnter,
+			.args = { .radius = st::boxRadius },
 		} });
 	}
-	addSend(
+	const auto sendModified = addSend(
 		SendByType::CtrlEnter,
 		(Platform::IsMac()
 			? tr::lng_settings_send_cmdenter(tr::now)
 			: tr::lng_settings_send_ctrlenter(tr::now)));
+
+	SetupSilentSendToggle(
+		inner,
+		sendEnter,
+		sendModified,
+		Core::App().settings().sendSilentByDefault(),
+		[](bool silent) {
+			Core::App().settings().setSendSilentByDefault(silent);
+			Core::App().saveSettingsDelayed();
+		});
 
 	groupSend->setChangedCallback([=](SendByType value) {
 		Core::App().settings().setSendSubmitWay(value);
@@ -1588,8 +1600,8 @@ void SetupMessages(
 		tr::lng_settings_chat_quick_action_react(tr::now));
 	if (highlights) {
 		highlights->push_back({ u"chat/quick-reaction"_q, {
-			react,
-			{ .radius = st::boxRadius },
+			.widget = react,
+			.args = { .radius = st::boxRadius },
 		} });
 	}
 
@@ -1686,8 +1698,8 @@ void SetupMessages(
 	});
 	if (highlights) {
 		highlights->push_back({ u"chat/quick-reaction-choose"_q, {
-			buttonRight.get(),
-			{ .shape = HighlightShape::Ellipse },
+			.widget = buttonRight.get(),
+			.args = { .shape = HighlightShape::Ellipse },
 		} });
 	}
 
@@ -1707,8 +1719,8 @@ void SetupMessages(
 	}, inner->lifetime());
 	if (highlights) {
 		highlights->push_back({ u"chat/corner-reply"_q, {
-			cornerReply,
-			{ .radius = st::boxRadius },
+			.widget = cornerReply,
+			.args = { .radius = st::boxRadius },
 		} });
 	}
 
@@ -1726,8 +1738,8 @@ void SetupMessages(
 	}, inner->lifetime());
 	if (highlights) {
 		highlights->push_back({ u"chat/corner-reaction"_q, {
-			cornerReaction,
-			{ .radius = st::boxRadius },
+			.widget = cornerReaction,
+			.args = { .radius = st::boxRadius },
 		} });
 	}
 
@@ -1747,34 +1759,41 @@ void SetupMessages(
 	Ui::AddSkip(inner);
 }
 
+HighlightEntry PreviewAction(
+		Ui::AbstractButton *button,
+		HighlightArgs args,
+		QString title) {
+	return {
+		.widget = button,
+		.args = std::move(args),
+		.previewActionTitle = std::move(title),
+		.previewButton = button,
+	};
+}
+
 void SetupChatBackground(
 		not_null<Window::SessionController*> controller,
 		not_null<Ui::VerticalLayout*> container,
 		HighlightRegistry *highlights) {
-	Ui::AddDivider(container);
-	Ui::AddSkip(container);
-
-	const auto title = Ui::AddSubsectionTitle(
-		container,
-		tr::lng_settings_section_background());
-
 	const auto row = container->add(
 		object_ptr<BackgroundRow>(container, controller),
 		st::settingsBackgroundPadding);
 
 	if (highlights) {
-		highlights->push_back({ u"chat/wallpapers"_q, {
-			title.get(),
-			SubsectionTitleHighlight(),
-		} });
-		highlights->push_back({ u"chat/wallpapers-set"_q, {
-			row->chooseFromGallery(),
-			SubsectionTitleHighlight(),
-		} });
-		highlights->push_back({ u"chat/wallpapers-choose-photo"_q, {
-			row->chooseFromFile(),
-			SubsectionTitleHighlight(),
-		} });
+		highlights->push_back({
+			u"chat/wallpapers-set"_q,
+			PreviewAction(
+				row->chooseFromGallery(),
+				SubsectionTitleHighlight(),
+				tr::lng_settings_bg_from_gallery(tr::now)),
+		});
+		highlights->push_back({
+			u"chat/wallpapers-choose-photo"_q,
+			PreviewAction(
+				row->chooseFromFile(),
+				SubsectionTitleHighlight(),
+				tr::lng_settings_bg_from_file(tr::now)),
+		});
 	}
 
 	const auto skipTop = st::settingsCheckbox.margin.top();
@@ -1852,12 +1871,6 @@ void SetupChatListQuickAction(
 		not_null<Window::SessionController*> controller,
 		not_null<Ui::VerticalLayout*> container,
 		HighlightRegistry *highlights) {
-	Ui::AddDivider(container);
-	Ui::AddSkip(container);
-	Ui::AddSubsectionTitle(
-		container,
-		tr::lng_settings_quick_dialog_action_title());
-
 	using Type = Dialogs::Ui::QuickDialogAction;
 	using LabelType = Dialogs::Ui::QuickDialogActionLabel;
 	const auto group = std::make_shared<Ui::RadioenumGroup<Type>>(
@@ -2075,7 +2088,10 @@ void SetupChatListQuickAction(
 	if (highlights) {
 		highlights->push_back({
 			u"chat/quick-dialog-action"_q,
-			{ button, { .rippleShape = true } },
+			{
+				.widget = button,
+				.args = { .rippleShape = true },
+			},
 		});
 	}
 	Ui::AddSkip(container);
@@ -2145,11 +2161,6 @@ void SetupDefaultThemes(
 				[=, path = scheme.path] { ToggleNightMode(path); keep();});
 		}
 	};
-	const auto schemeClicked = [=](
-			const Scheme &scheme,
-			Qt::KeyboardModifiers modifiers) {
-		apply(scheme);
-	};
 
 	auto checks = base::flat_map<Type,not_null<Check*>>();
 	auto buttons = ranges::views::all(
@@ -2171,9 +2182,6 @@ void SetupDefaultThemes(
 		) | rpl::on_next([=](const QString &themeName) {
 			result->setText(themeName);
 		}, result->lifetime());
-		result->addClickHandler([=] {
-			schemeClicked(scheme, result->clickModifiers());
-		});
 		weak->setUpdateCallback([=] { result->update(); });
 		checks.emplace(scheme.type, weak);
 		return result;
@@ -2207,15 +2215,19 @@ void SetupDefaultThemes(
 			IsSystemAccentColorSupported() && (type != Type(-1)),
 			anim::type::instant);
 	};
-	group->setChangedCallback([=, raw = group.get()](Type type) {
+	group->setChangedCallback([=, weak = std::weak_ptr(group)](Type type) {
+		if (type == chosen()) {
+			return;
+		}
 		const auto scheme = ranges::find(
 			kSchemesList,
 			type,
 			&Scheme::type);
 		if (scheme != end(kSchemesList)) {
 			apply(*scheme);
-		} else {
-			raw->setValue(chosen());
+		}
+		if (const auto strong = weak.lock()) {
+			strong->setValue(chosen());
 		}
 	});
 	for (const auto &scheme : kSchemesList) {
@@ -2230,27 +2242,25 @@ void SetupDefaultThemes(
 		}
 		settings.setSystemAccentColorEnabled(checked);
 		Local::writeSettings();
-
-		const auto type = chosen();
-		const auto scheme = ranges::find(kSchemesList, type, &Scheme::type);
-		if (scheme != end(kSchemesList)) {
-			apply(*scheme);
-		}
+		Background()->applyAccentColor();
 	}, container->lifetime());
 
 	if (highlights) {
 		const auto add = st::roundRadiusSmall;
-		highlights->push_back({ u"chat/themes-edit"_q, {
-			palette->editButton(),
-			{
-				.margin = { -add, -add, -add, -add },
-				.shape = HighlightShape::Ellipse,
-			},
-		} });
+		highlights->push_back({
+			u"chat/themes-edit"_q,
+			PreviewAction(
+				palette->editButton(),
+				{
+					.margin = { -add, -add, -add, -add },
+					.shape = HighlightShape::Ellipse,
+				},
+				tr::lng_settings_theme_accent_title(tr::now)),
+		});
 		if (IsSystemAccentColorSupported()) {
 			highlights->push_back({ u"chat/themes-system-accent"_q, {
-				systemAccentWrap->entity(),
-				{ .radius = st::boxRadius }
+				.widget = systemAccentWrap->entity(),
+				.args = { .radius = st::boxRadius },
 			} });
 		}
 	}
@@ -2308,8 +2318,7 @@ void SetupDefaultThemes(
 			return;
 		}
 		const auto type = chosen();
-		const auto scheme = ranges::find(kSchemesList, type, &Scheme::type);
-		if (scheme == end(kSchemesList)) {
+		if (type == Type(-1)) {
 			return;
 		}
 		auto &settings = Core::App().settings();
@@ -2326,33 +2335,10 @@ void SetupDefaultThemes(
 		}
 		if (changed) {
 			Local::writeSettings();
+			Background()->applyAccentColor();
 		}
-		apply(*scheme);
 	}, container->lifetime());
 
-	Ui::AddSkip(container);
-}
-
-void SetupThemeOptions(
-		not_null<Window::SessionController*> controller,
-		not_null<Ui::VerticalLayout*> container,
-		HighlightRegistry *highlights) {
-	using namespace Window::Theme;
-
-	Ui::AddSkip(container, st::settingsPrivacySkip);
-
-	const auto title = Ui::AddSubsectionTitle(
-		container,
-		tr::lng_settings_themes());
-	if (highlights) {
-		highlights->push_back({ u"chat/themes"_q, {
-			title.get(),
-			SubsectionTitleHighlight(),
-		} });
-	}
-
-	Ui::AddSkip(container, st::settingsThemesTopSkip);
-	SetupDefaultThemes(&controller->window(), container, highlights);
 	Ui::AddSkip(container);
 }
 
@@ -2459,19 +2445,6 @@ void SetupThemeSettings(
 		not_null<Window::SessionController*> controller,
 		not_null<Ui::VerticalLayout*> container,
 		HighlightRegistry *highlights) {
-	Ui::AddDivider(container);
-	Ui::AddSkip(container, st::settingsPrivacySkip);
-
-	const auto title = Ui::AddSubsectionTitle(
-		container,
-		tr::lng_settings_theme_settings());
-	if (highlights) {
-		highlights->push_back({ u"chat/peer-color"_q, {
-			title.get(),
-			SubsectionTitleHighlight(),
-		} });
-	}
-
 	AddPeerColorButton(
 		container,
 		controller->uiShow(),
@@ -2505,7 +2478,10 @@ void SetupThemeSettings(
 		if (highlights) {
 			highlights->push_back({
 				u"chat/auto-night-mode"_q,
-				{ button.get(), { .rippleShape = true } },
+				{
+					.widget = button.get(),
+					.args = { .rippleShape = true },
+				},
 			});
 		}
 	}
@@ -2564,7 +2540,10 @@ void SetupThemeSettings(
 	if (highlights) {
 		highlights->push_back({
 			u"chat/font"_q,
-			{ fontButton.get(), { .rippleShape = true } },
+			{
+				.widget = fontButton.get(),
+				.args = { .rippleShape = true },
+			},
 		});
 	}
 

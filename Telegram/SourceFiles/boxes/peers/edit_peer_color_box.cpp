@@ -23,9 +23,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/stickers/data_stickers.h"
 #include "data/data_changes.h"
 #include "data/data_channel.h"
-#include "data/data_document_media.h"
 #include "data/data_emoji_statuses.h"
-#include "data/data_file_origin.h"
 #include "data/data_peer.h"
 #include "data/data_peer_values.h"
 #include "data/data_premium_limits.h"
@@ -45,7 +43,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "iv/iv_data.h"
 #include "lang/lang_keys.h"
 #include "lottie/lottie_icon.h"
-#include "lottie/lottie_single_player.h"
 #include "main/main_session.h"
 #include "settings/sections/settings_premium.h"
 #include "settings/settings_common.h"
@@ -354,7 +351,7 @@ PreviewWrap::~PreviewWrap() {
 }
 
 void PreviewWrap::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 	const auto clip = e->rect();
 
 	p.setClipRect(clip);
@@ -2103,25 +2100,21 @@ void EditPeerColorSection(
 			return;
 		}
 		state->applying = true;
+		const auto close = crl::guard(box, [=] {
+			box->closeBox();
+		});
+		const auto cancel = crl::guard(box, [=] {
+			state->applying = false;
+		});
 		if (peer->isChannel()) {
 			// First request: regular color data (without toast)
 			Apply(show, peer, values, [=] {
 				// Second request: profile color data (with toast)
-				Apply(show, peer, profileValues, crl::guard(box, [=] {
-					box->closeBox();
-				}), crl::guard(box, [=] {
-					state->applying = false;
-				}), true);
-			}, crl::guard(box, [=] {
-				state->applying = false;
-			}), false);
+				Apply(show, peer, profileValues, close, cancel, true);
+			}, cancel, false);
 			return;
 		}
-		Apply(show, peer, values, crl::guard(box, [=] {
-			box->closeBox();
-		}), crl::guard(box, [=] {
-			state->applying = false;
-		}));
+		Apply(show, peer, values, close, cancel);
 	});
 	state->collectible.value(
 	) | rpl::on_next([=] {

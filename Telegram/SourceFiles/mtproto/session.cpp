@@ -12,7 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/mtproto_auth_key.h"
 #include "core/application.h"
 #include "core/core_settings.h"
-#include "base/unixtime.h"
+#include "platform/platform_integration.h"
 #include "test/test_l10n_seams.h"
 
 namespace MTP {
@@ -168,6 +168,16 @@ Session::Session(
 	refreshOptions();
 	watchDcKeyChanges();
 	watchDcOptionsChanges();
+	if (!_instance->isKeysDestroyer()) {
+		Core::App().platformIntegration().connectionCheckRequests(
+		) | rpl::on_next([=] {
+			if (const auto captured = _private) {
+				InvokeQueued(captured, [captured] {
+					captured->checkConnection();
+				});
+			}
+		}, _lifetime);
+	}
 	start();
 }
 
@@ -189,7 +199,7 @@ Session::~Session() {
 void Session::watchDcKeyChanges() {
 	_instance->dcTemporaryKeyChanged(
 	) | rpl::filter([=](DcId dcId) {
-		return (dcId == _shiftedDcId) || (dcId == BareDcId(_shiftedDcId));
+		return (dcId == _shiftedDcId) || (dcId == _dc->id());
 	}) | rpl::on_next([=] {
 		DEBUG_LOG(("AuthKey Info: dcTemporaryKeyChanged in Session %1"
 			).arg(_shiftedDcId));
@@ -361,14 +371,19 @@ void Session::resetDone() {
 	_instance->onSessionReset(_shiftedDcId);
 }
 
-void Session::cancel(mtpRequestId requestId, mtpMsgId msgId) {
-	if (requestId) {
+void Session::cancel(mtpRequestId requestId) {
+	{
 		QWriteLocker locker(_data->toSendMutex());
 		_data->toSendMap().remove(requestId);
 	}
-	if (msgId) {
-		QWriteLocker locker(_data->haveSentMutex());
-		_data->haveSentMap().remove(msgId);
+	QWriteLocker locker(_data->haveSentMutex());
+	auto &haveSent = _data->haveSentMap();
+	for (auto i = haveSent.begin(); i != haveSent.end();) {
+		if (i->second->requestId == requestId) {
+			i = haveSent.erase(i);
+		} else {
+			++i;
+		}
 	}
 }
 

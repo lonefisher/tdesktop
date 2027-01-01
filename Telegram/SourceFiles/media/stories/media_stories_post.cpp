@@ -15,12 +15,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/send_story_box.h"
 #include "boxes/story_drafts_box.h"
 #include "chat_helpers/compose/compose_show.h"
+#include "core/application.h"
 #include "core/file_utilities.h"
 #include "core/mime_type.h"
 #include "data/data_channel.h"
 #include "data/data_document.h"
 #include "data/data_document_media.h"
 #include "data/data_file_origin.h"
+#include "data/data_groups.h"
+#include "data/data_histories.h"
 #include "data/data_peer.h"
 #include "data/data_photo.h"
 #include "data/data_photo_media.h"
@@ -34,6 +37,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "editor/scene/scene_item_video.h"
 #include "editor/editor_enhance.h"
 #include "editor/editor_layer_widget.h"
+#include "editor/editor_message_media.h"
 #include "editor/editor_message_source.h"
 #include "editor/editor_story_areas.h"
 #include "editor/photo_editor.h"
@@ -56,17 +60,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/chat/attach/attach_prepare.h"
 #include "ui/image/image.h"
 #include "ui/layers/generic_box.h"
-#include "ui/text/text_utilities.h"
 #include "window/window_controller.h"
 #include "window/window_session_controller.h"
 
 #include "styles/style_boxes.h"
-#include "styles/style_layers.h"
+#include "styles/style_media_view.h"
 
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
-#include "styles/style_media_view.h"
+#include <QtCore/QMimeData>
 
 namespace Media::Stories {
 namespace {
@@ -421,6 +424,21 @@ void SetupStoryEditorClose(
 		: audio.title;
 }
 
+[[nodiscard]] Api::StoryMusicFile StoryMusic(
+		const Editor::AudioTrack &audio) {
+	const auto played = std::min(audio.length(), Api::kStoryVideoMaxDuration);
+	return {
+		.path = audio.path,
+		.content = audio.content,
+		.title = StoryAudioTitle(audio),
+		.performer = audio.performer,
+		.cover = audio.cover,
+		.duration = audio.duration,
+		.from = audio.from,
+		.till = (played < audio.duration) ? (audio.from + played) : 0,
+	};
+}
+
 [[nodiscard]] Api::SendStoryMedia StoryPhotoMedia(
 		QImage composed,
 		const QImage &image,
@@ -484,14 +502,7 @@ void SetupStoryEditorClose(
 	auto music = std::optional<Api::StoryMusicFile>();
 	if (const auto audio = mods.paint ? mods.paint->audio() : nullptr) {
 		if (!audio->empty() && audio->volume > 0.) {
-			music = Api::StoryMusicFile{
-				.path = audio->path,
-				.content = audio->content,
-				.title = StoryAudioTitle(*audio),
-				.performer = audio->performer,
-				.cover = audio->cover,
-				.duration = audio->duration,
-			};
+			music = StoryMusic(*audio);
 		}
 	}
 	return Api::SendStoryVideo{
@@ -846,12 +857,14 @@ void OpenStoryPhotoEditor(
 		Editor::StoryVideoObject object,
 		QString originalPath,
 		Media::Encode::CanvasBackground background,
-		StoryEditorDone done) {
+		StoryEditorDone done,
+		int groupsChecked = 0) {
 	const auto session = &controller->session();
 	const auto items = Editor::ParseSceneItems(
 		setup.sceneItems,
 		[](int) { return QString(); });
-	for (const auto &message : items.messages) {
+	for (auto i = 0; i != int(items.messages.size()); ++i) {
+		const auto &message = items.messages[i];
 		const auto peer = session->data().peer(PeerId(message.peerBare));
 		if (const auto channel = peer->asChannel()) {
 			if (!channel->accessHash() && message.channelAccessHash) {
@@ -859,26 +872,34 @@ void OpenStoryPhotoEditor(
 			}
 		}
 		const auto msgId = MsgId(message.msgBare);
-		if (session->data().message(peer->id, msgId)) {
+		const auto item = session->data().message(peer->id, msgId);
+		if (item
+			&& (i < groupsChecked
+				|| !session->data().groups().isGroupOfOne(item))) {
 			continue;
 		}
-		session->api().requestMessageData(peer, msgId, crl::guard(
-			controller,
-			[=] {
-				if (!session->data().message(peer->id, msgId)) {
-					controller->showToast(tr::lng_story_draft_lost(tr::now));
-					return;
-				}
-				OpenStoryPhotoEditor(
-					controller,
-					image,
-					initial,
-					setup,
-					object,
-					originalPath,
-					background,
-					done);
-			}));
+		const auto nextChecked = item ? (i + 1) : groupsChecked;
+		const auto resume = crl::guard(controller, [=] {
+			if (!session->data().message(peer->id, msgId)) {
+				controller->showToast(tr::lng_story_draft_lost(tr::now));
+				return;
+			}
+			OpenStoryPhotoEditor(
+				controller,
+				image,
+				initial,
+				setup,
+				object,
+				originalPath,
+				background,
+				done,
+				nextChecked);
+		});
+		if (item) {
+			session->data().histories().loadGroup(item, resume);
+		} else {
+			session->api().requestMessageData(peer, msgId, resume);
+		}
 		return;
 	}
 	const auto parent = controller->widget();
@@ -1206,6 +1227,7 @@ void OpenWebAppStoryDownload(
 			return;
 		}
 		release();
+		Core::App().guardEnter();
 		controller->window().activate();
 		PostStoryWithFile(
 			controller,
@@ -1230,7 +1252,8 @@ void ChooseStoryMedia(
 		StoryEditorSetup setup,
 		StoryEditorDone done,
 		Fn<void()> selected,
-		Fn<bool()> valid) {
+		Fn<bool()> valid,
+		QString filter) {
 	const auto parent = controller->widget();
 	const auto premium = controller->session().premium();
 	const auto callback = [=](FileDialog::OpenResult &&result) {
@@ -1259,7 +1282,7 @@ void ChooseStoryMedia(
 	FileDialog::GetOpenPath(
 		parent.get(),
 		tr::lng_story_choose_media(tr::now),
-		FileDialog::PhotoVideoFilesFilter(),
+		filter.isEmpty() ? FileDialog::PhotoVideoFilesFilter() : filter,
 		crl::guard(controller, callback));
 }
 
@@ -1314,13 +1337,14 @@ bool CanEditStoryPrivacy(not_null<Data::Story*> story) {
 void PostStory(
 		not_null<Window::SessionController*> controller,
 		not_null<PeerData*> peer,
-		CanSendStoryErrorContext ctx) {
+		CanSendStoryErrorContext ctx,
+		QString filter) {
 	const auto session = &controller->session();
 	if (ctx.setLoading) {
 		ctx.setLoading(true);
 	}
-	session->api().stories().checkCanSend(peer, crl::guard(controller, [=
-		, ctx = std::move(ctx)](Api::CanSendStory result) mutable {
+	const auto done = [=, ctx = std::move(ctx)](
+			Api::CanSendStory result) mutable {
 		if (!result.allowed()) {
 			ShowCanSendStoryError(controller, peer, result, std::move(ctx));
 			return;
@@ -1334,7 +1358,9 @@ void PostStory(
 				peer,
 				StoryEditorSetup{ .peer = peer->id },
 				ShowSendBoxWhenEdited(controller, peer, 0),
-				std::move(selected));
+				std::move(selected),
+				nullptr,
+				filter);
 		});
 		if (HasDraftsForPeer(controller, peer)) {
 			ShowStoryDraftsBox(controller, {
@@ -1344,7 +1370,8 @@ void PostStory(
 		} else {
 			start(nullptr);
 		}
-	}));
+	};
+	session->api().stories().checkCanSend(peer, crl::guard(controller, done));
 }
 
 void PostStoryWithFile(
@@ -1386,6 +1413,20 @@ void PostStoryFromWebApp(
 	}));
 }
 
+bool CanDropStoryMedia(
+		not_null<PeerData*> peer,
+		not_null<const QMimeData*> data) {
+	if (data->hasFormat(u"application/x-td-forward"_q)) {
+		const auto ids = peer->owner().mimeForwardIds(data);
+		const auto item = (ids.size() == 1)
+			? peer->owner().message(ids.front())
+			: nullptr;
+		return item && Editor::CanImportMessageMedia(item, true, true);
+	}
+	return Storage::IsAcceptableStoryDragState(
+		Storage::ComputeMimeDataState(data));
+}
+
 void PostStoryWithMimeData(
 		not_null<Window::SessionController*> controller,
 		not_null<PeerData*> peer,
@@ -1393,6 +1434,64 @@ void PostStoryWithMimeData(
 	const auto session = &controller->session();
 	const auto setup = StoryEditorSetup{ .peer = peer->id };
 	const auto done = ShowSendBoxWhenEdited(controller, peer, 0);
+	if (data->hasFormat(u"application/x-td-forward"_q)) {
+		const auto ids = session->data().takeMimeForwardIds(data);
+		if (ids.size() != 1) {
+			return;
+		}
+		const auto id = ids.front();
+		const auto open = [=](Storage::PhotoEditorMedia &&media) {
+			if (!media) {
+				controller->showToast(
+					tr::lng_edit_media_invalid_file(tr::now));
+				return;
+			}
+			auto settings = setup;
+			settings.storyAudio = std::move(media.audio);
+			settings.storyAudioSelected = !settings.storyAudio.empty();
+			const auto video = media.video();
+			auto image = (video || settings.storyAudioSelected)
+				? EmptyStoryCanvas()
+				: std::move(media.image);
+			auto object = Editor::StoryVideoObject{
+				.path = std::move(media.videoPath),
+				.content = std::move(media.videoContent),
+				.thumbnail = std::move(media.image),
+				.duration = media.videoDuration,
+				.hasAudio = media.videoHasAudio,
+				.till = (media.videoDuration > Api::kStoryVideoMaxDuration)
+					? Api::kStoryVideoMaxDuration
+					: 0,
+			};
+			OpenStoryPhotoEditor(
+				controller,
+				std::move(image),
+				{},
+				settings,
+				std::move(object),
+				{},
+				{},
+				done);
+		};
+		const auto checked = [=](Api::CanSendStory result) {
+			if (!result.allowed()) {
+				ShowCanSendStoryError(controller, peer, result);
+				return;
+			}
+			const auto item = session->data().message(id);
+			if (!item || !Editor::CanImportMessageMedia(item, true, true)) {
+				return;
+			}
+			Editor::ReadMessageMedia(
+				item,
+				controller->lifetime(),
+				crl::guard(controller, open));
+		};
+		session->api().stories().checkCanSend(
+			peer,
+			crl::guard(controller, checked));
+		return;
+	}
 	if (data->hasImage()) {
 		const auto read = Core::ReadMimeImage(data);
 		auto bytes = read.content;
@@ -1629,13 +1728,15 @@ void EditStory(
 					&& !setup.storyAudio.empty()
 					&& (*found)->music()
 					&& (!video || !video->music);
-				const auto &original = setup.storyAudio.path;
+				const auto original = StoryMusic(setup.storyAudio);
 				if (fromSource
 					&& video
 					&& video->music
 					&& (*found)->music()
-					&& !original.isEmpty()
-					&& video->music->path == original) {
+					&& !original.path.isEmpty()
+					&& video->music->path == original.path
+					&& video->music->from == original.from
+					&& video->music->till == original.till) {
 					video->music.reset();
 				}
 				session->api().stories().send({
@@ -1770,47 +1871,35 @@ void EditStoryMedia(
 		WaitForStoryMedia(controller, ready, failed, open);
 	};
 	const auto video = [&](not_null<DocumentData*> document) {
-		const auto media = document->createMediaView();
-		document->save(origin, QString());
-		const auto ready = [=] {
-			return media->loaded();
-		};
-		const auto failed = [=] {
-			return (valid && !valid())
-				|| (document->status == FileDownloadFailed);
-		};
-		const auto open = [=] {
+		const auto open = [=](Storage::PhotoEditorMedia &&media) {
 			if (valid && !valid()) {
 				return;
+			} else if (!media.video()) {
+				controller->showToast(
+					tr::lng_edit_media_invalid_file(tr::now));
+				return;
 			}
-			const auto path = document->filepath();
-			const auto content = path.isEmpty()
-				? media->bytes()
-				: QByteArray();
-			const auto probed = Storage::ReadPhotoEditorMedia(path, content);
 			OpenStoryPhotoEditor(
 				controller,
 				EmptyStoryCanvas(),
-				Editor::PhotoModifications(),
+				{},
 				setup,
 				{
-					.path = path,
-					.content = content,
-					.thumbnail = StoryVideoThumbnail(
-						path,
-						content,
-						probed,
-						document->dimensions),
-					.duration = (probed.videoDuration
-						? probed.videoDuration
-						: document->duration()),
-					.hasAudio = probed.videoHasAudio,
+					.path = std::move(media.videoPath),
+					.content = std::move(media.videoContent),
+					.thumbnail = std::move(media.image),
+					.duration = media.videoDuration,
+					.hasAudio = media.videoHasAudio,
 				},
 				{},
 				{},
 				done);
 		};
-		WaitForStoryMedia(controller, ready, failed, open);
+		Editor::ReadDocumentMedia(
+			document,
+			origin,
+			controller->lifetime(),
+			crl::guard(controller, open));
 	};
 	v::match(media, photo, video);
 }
@@ -1949,7 +2038,8 @@ void ShowCanSendStoryError(
 				ctx.openBoosts();
 			} else {
 				controller->showSection(
-					Info::Boosts::MakeForStory(peer));
+					Info::Boosts::Make(peer),
+					Window::SectionShow().withStoryBoostsRequired());
 			}
 		} else {
 			stopLoading();

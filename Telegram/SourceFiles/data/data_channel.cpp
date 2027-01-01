@@ -135,7 +135,8 @@ void ChannelData::setPhoto(const MTPChatPhoto &photo) {
 void ChannelData::setName(
 		const QString &newName,
 		const QString &newUsername) {
-	updateNameDelayed(newName.isEmpty() ? name() : newName, {}, newUsername);
+	const auto single = TextUtilities::SingleLine(newName);
+	updateNameDelayed(single.isEmpty() ? name() : single, {}, newUsername);
 }
 
 void ChannelData::setUsername(const QString &username) {
@@ -143,20 +144,7 @@ void ChannelData::setUsername(const QString &username) {
 }
 
 void ChannelData::setUsernames(const Data::Usernames &newUsernames) {
-	const auto wasUsername = username();
-	const auto wasUsernames = usernames();
-	_username.setUsernames(newUsernames);
-	const auto nowUsername = username();
-	const auto nowUsernames = usernames();
-	session().changes().peerUpdated(
-		this,
-		UpdateFlag()
-		| ((wasUsername != nowUsername)
-			? UpdateFlag::Username
-			: UpdateFlag())
-		| (!ranges::equal(wasUsernames, nowUsernames)
-			? UpdateFlag::Usernames
-			: UpdateFlag()));
+	updateUsernames(_username, newUsernames);
 }
 
 QString ChannelData::username() const {
@@ -208,8 +196,10 @@ void ChannelData::setFlags(ChannelDataFlags which) {
 		? mgInfo->takeMonoforumData()
 		: nullptr;
 	const auto wasIn = amIn();
+	const auto wasParticipant = amParticipant();
 	if ((diff & Flag::MonoforumAdmin) && (which & Flag::MonoforumAdmin)) {
 		mgInfo->ensureMonoforum(this);
+		session().local().clearPeerTrustedPayForMessage(id);
 	} else if ((diff & Flag::Forum) && (which & Flag::Forum)) {
 		mgInfo->ensureForum(this);
 	}
@@ -218,14 +208,6 @@ void ChannelData::setFlags(ChannelDataFlags which) {
 		if (const auto chat = getMigrateFromChat()) {
 			session().changes().peerUpdated(chat, UpdateFlag::Migration);
 			session().changes().peerUpdated(this, UpdateFlag::Migration);
-		}
-
-		if (wasIn && !amIn()) {
-			crl::on_main(&session(), [=] {
-				if (!amIn()) {
-					Core::App().closeChatFromWindows(this);
-				}
-			});
 		}
 
 		// A membership change in a community member chat moves its history
@@ -239,6 +221,20 @@ void ChannelData::setFlags(ChannelDataFlags which) {
 					community->session().api().reloadFullPeer(community);
 				}
 			}
+		}
+	}
+	if ((diff & (Flag::Left | Flag::Forbidden | Flag::InNews))
+		&& wasParticipant) {
+		const auto lostAccess = [=] {
+			return !amParticipant()
+				&& (wasIn || isForbidden() || !isPublic());
+		};
+		if (lostAccess()) {
+			crl::on_main(&session(), [=] {
+				if (lostAccess()) {
+					Core::App().closeChatFromWindows(this);
+				}
+			});
 		}
 	}
 	if (diff & (Flag::Forum
@@ -1278,6 +1274,14 @@ void ChannelData::updateLevelHint(int levelHint) {
 	_levelHint = levelHint;
 }
 
+MsgId ChannelData::pinnedMsgIdHint() const {
+	return _pinnedMsgIdHint;
+}
+
+void ChannelData::updatePinnedMsgIdHint(MsgId pinnedMsgIdHint) {
+	_pinnedMsgIdHint = pinnedMsgIdHint;
+}
+
 TimeId ChannelData::subscriptionUntilDate() const {
 	return _subscriptionUntilDate;
 }
@@ -1478,6 +1482,7 @@ void ApplyChannelUpdate(
 	if (const auto pinned = update.vpinned_msg_id()) {
 		SetTopPinnedMessageId(channel, pinned->v);
 	}
+	channel->updatePinnedMsgIdHint(update.vpinned_msg_id().value_or_empty());
 	if (channel->isMegagroup()) {
 		auto commands = ranges::views::all(
 			update.vbot_info().v

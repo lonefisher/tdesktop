@@ -29,6 +29,8 @@ struct SwipeHandlerFinishData {
 	crl::time reachRatioDuration = 0;
 	bool keepRatioWithinRange = false;
 	bool provideReachOutRatio = false;
+	bool updateBeforeFinish = false;
+	bool isReply = false;
 };
 
 struct SwipeHandoff {

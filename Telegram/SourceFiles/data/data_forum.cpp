@@ -30,8 +30,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_facade.h"
 #include "storage/storage_shared_media.h"
 #include "tgw/tgw_storage.h"
-#include "ui/layers/generic_box.h"
-#include "ui/widgets/fields/input_field.h"
 #include "window/notifications_manager.h"
 #include "window/window_session_controller.h"
 
@@ -412,6 +410,11 @@ void Forum::updateUnreadCounts(
 		const auto count = (i != end(counts)) ? i->second : 0;
 		replies->setInboxReadTill(readTillId, count);
 	}
+}
+
+void Forum::topicVisibilityChanged() {
+	reorderLastTopics();
+	_chatsListChanges.fire({});
 }
 
 void Forum::listMessageChanged(HistoryItem *from, HistoryItem *to) {

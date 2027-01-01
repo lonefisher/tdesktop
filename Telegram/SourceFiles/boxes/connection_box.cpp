@@ -11,7 +11,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/call_delayed.h"
 #include "base/qthelp_regex.h"
 #include "base/qthelp_url.h"
-#include "base/weak_ptr.h"
 #include "boxes/abstract_box.h" // Ui::show().
 #include "core/application.h"
 #include "core/core_settings.h"
@@ -636,10 +635,10 @@ private:
 	void setupControls(View &&view);
 	int countAvailableWidth() const;
 	void radialAnimationCallback();
-	void paintCheck(Painter &p);
-	void paintRadio(Painter &p);
-	void paintChosen(Painter &p);
-	void paintMenuToggle(Painter &p);
+	void paintCheck(QPainter &p);
+	void paintRadio(QPainter &p);
+	void paintChosen(QPainter &p);
+	void paintMenuToggle(QPainter &p);
 	void showMenu();
 	void fillMenu(const AddAction &addAction);
 
@@ -962,7 +961,7 @@ int ProxyRow::resizeGetHeight(int newWidth) {
 }
 
 void ProxyRow::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	auto p = QPainter(this);
 
 	if (!_view.deleted) {
 		paintRipple(p, 0, 0);
@@ -981,8 +980,20 @@ void ProxyRow::paintEvent(QPaintEvent *e) {
 
 	p.setPen(st::proxyRowTitleFg);
 	p.setFont(st::semiboldFont);
-	p.setTextPalette(st::proxyRowTitlePalette);
-	_title.drawLeftElided(p, left, top, availableWidth, width());
+	const auto titleRect = style::rtlrect(
+		left,
+		top,
+		availableWidth,
+		st::semiboldFont->height,
+		width());
+	_title.draw(
+		p,
+		{
+			.position = titleRect.topLeft(),
+			.availableWidth = availableWidth,
+			.palette = &st::proxyRowTitlePalette,
+			.elisionLines = 1,
+		});
 	top += st::semiboldFont->height + st::proxyRowSkip;
 
 	const auto statusFg = [&] {
@@ -1037,11 +1048,11 @@ void ProxyRow::paintEvent(QPaintEvent *e) {
 			+ st::proxyCheckingAnimation.size.width()
 			+ st::proxyCheckingSkip;
 	}
-	p.drawTextLeft(statusLeft, top, width(), status);
+	Ui::DrawTextLeft(p, statusLeft, top, width(), status);
 	top += st::normalFont->height + st::proxyRowPadding.bottom();
 }
 
-void ProxyRow::paintCheck(Painter &p) {
+void ProxyRow::paintCheck(QPainter &p) {
 	const auto selecting = _selectingAnimation.value(_selecting ? 1. : 0.);
 	const auto opacity = p.opacity();
 	if (selecting < 1.) {
@@ -1055,7 +1066,7 @@ void ProxyRow::paintCheck(Painter &p) {
 	p.setOpacity(opacity);
 }
 
-void ProxyRow::paintChosen(Painter &p) {
+void ProxyRow::paintChosen(QPainter &p) {
 	const auto &radio = st::defaultRadio;
 	const auto size = st::proxyRowCheck.size;
 	const auto left = st::proxyRowPadding.left()
@@ -1064,7 +1075,7 @@ void ProxyRow::paintChosen(Painter &p) {
 		+ (radio.diameter - size) / 2;
 	const auto half = radio.thickness / 2.;
 
-	PainterHighQualityEnabler hq(p);
+	auto hq = PainterHighQualityEnabler(p);
 	auto pen = QPen(radio.untoggledFg);
 	pen.setWidth(radio.thickness);
 	p.setPen(pen);
@@ -1075,7 +1086,7 @@ void ProxyRow::paintChosen(Painter &p) {
 	_check.paint(p, left, top, width());
 }
 
-void ProxyRow::paintMenuToggle(Painter &p) {
+void ProxyRow::paintMenuToggle(QPainter &p) {
 	if (!_menuToggle->isHidden()) {
 		return;
 	}
@@ -1093,7 +1104,7 @@ void ProxyRow::paintMenuToggle(Painter &p) {
 	p.setOpacity(opacity);
 }
 
-void ProxyRow::paintRadio(Painter &p) {
+void ProxyRow::paintRadio(QPainter &p) {
 	const auto loading = _progress
 		? _progress->computeState()
 		: Ui::RadialState{ 0., 0, arc::kFullLength };
@@ -1102,7 +1113,7 @@ void ProxyRow::paintRadio(Painter &p) {
 	const auto _st = &st::defaultRadio;
 	const auto set = _setAnimation.value(_set ? 1. : 0.);
 
-	PainterHighQualityEnabler hq(p);
+	auto hq = PainterHighQualityEnabler(p);
 
 	const auto left = st::proxyRowPadding.left();
 	const auto top = (height() - _st->diameter - _st->thickness) / 2;
@@ -2206,9 +2217,6 @@ void ProxyBox::addLabel(
 		st::proxyEditTitlePadding);
 }
 
-using Connection = MTP::details::AbstractConnection;
-using Checker = MTP::ProxyCheckConnection;
-
 } // namespace
 
 ProxiesBoxController::ProxiesBoxController(not_null<Main::Account*> account)
@@ -2387,10 +2395,8 @@ void ProxiesBoxController::ShowApplyConfirmation(
 
 		if (type != Type::Web) {
 			struct ProxyCheckStatusState {
-				Checker v4;
-				Checker v6;
+				rpl::lifetime check;
 				rpl::variable<TextWithEntities> statusValue;
-				bool finished = false;
 			};
 			const auto state
 				= box->lifetime().make_state<ProxyCheckStatusState>();
@@ -2418,47 +2424,30 @@ void ProxiesBoxController::ShowApplyConfirmation(
 				const auto account = controller
 					? &controller->session().account()
 					: &Core::App().activeAccount();
-				state->finished = false;
 				state->statusValue = TextWithEntities{
 					tr::lng_proxy_box_table_checking(tr::now),
 				};
 				statusLabel->setTextColorOverride(st::proxyRowStatusFg->c);
-				MTP::StartProxyCheck(
+				state->check = MTP::StartProxyCheck(
 					&account->mtp(),
 					proxy,
 					Core::App().settings().proxy().tryIPv6(),
-					state->v4,
-					state->v6,
-					[=](Connection *raw, int ping) {
-						if (!weak || state->finished) {
+					[=](MTP::ProxyCheckResult result) {
+						using State = MTP::ProxyCheckResult::State;
+						if (!weak) {
 							return;
+						} else if (result.state != State::Available) {
+							return setUnavailable();
 						}
-						MTP::DropProxyChecker(state->v4, state->v6, raw);
-						state->finished = true;
-						MTP::ResetProxyCheckers(state->v4, state->v6);
 						state->statusValue = TextWithEntities{
 							tr::lng_proxy_box_table_available(
 								tr::now,
 								lt_ping,
-								QString::number(ping)),
+								QString::number(result.ping)),
 						};
 						statusLabel->setTextColorOverride(
 							st::proxyRowStatusFgAvailable->c);
-					},
-					[=](Connection *raw) {
-						if (!weak || state->finished) {
-							return;
-						}
-						MTP::DropProxyChecker(state->v4, state->v6, raw);
-						if (!MTP::HasProxyCheckers(state->v4, state->v6)) {
-							state->finished = true;
-							setUnavailable();
-						}
 					});
-				if (!MTP::HasProxyCheckers(state->v4, state->v6)) {
-					state->finished = true;
-					setUnavailable();
-				}
 			};
 			statusLabel->setClickHandlerFilter([=](const auto &...) {
 				auto &proxy = Core::App().settings().proxy();
@@ -2539,7 +2528,7 @@ auto ProxiesBoxController::proxySettingsValue() const
 
 void ProxiesBoxController::refreshChecker(Item &item) {
 	if (item.data.type == Type::Web) {
-		MTP::ResetProxyCheckers(item.checker, item.checkerv6);
+		item.check.destroy();
 		item.state = ItemState::NotTested;
 		item.ping = 0;
 		updateView(item);
@@ -2547,46 +2536,19 @@ void ProxiesBoxController::refreshChecker(Item &item) {
 	}
 	item.state = ItemState::Checking;
 	const auto id = item.id;
-	MTP::StartProxyCheck(
+	item.check = MTP::StartProxyCheck(
 		&_account->mtp(),
 		item.data,
-		Core::App().settings().proxy().tryIPv6(),
-		item.checker,
-		item.checkerv6,
-		[=](Connection *raw, int pingTime) {
-			const auto item = ranges::find(
-				_list,
-				id,
-				[](const Item &item) { return item.id; });
-			if (item == end(_list)) {
-				return;
-			}
-			MTP::DropProxyChecker(item->checker, item->checkerv6, raw);
-			MTP::ResetProxyCheckers(item->checker, item->checkerv6);
-			if (item->state == ItemState::Checking) {
-				item->state = ItemState::Available;
-				item->ping = pingTime;
-				updateView(*item);
-			}
-		},
-		[=](Connection *raw) {
-			const auto item = ranges::find(
-				_list,
-				id,
-				[](const Item &item) { return item.id; });
-			if (item == end(_list)) {
-				return;
-			}
-			MTP::DropProxyChecker(item->checker, item->checkerv6, raw);
-			if (!MTP::HasProxyCheckers(item->checker, item->checkerv6)
-				&& item->state == ItemState::Checking) {
-				item->state = ItemState::Unavailable;
-				updateView(*item);
-			}
+		_settings.tryIPv6(),
+		[=](MTP::ProxyCheckResult result) {
+			using State = MTP::ProxyCheckResult::State;
+			const auto item = findById(id);
+			item->state = (result.state == State::Available)
+				? ItemState::Available
+				: ItemState::Unavailable;
+			item->ping = result.ping;
+			updateView(*item);
 		});
-	if (!MTP::HasProxyCheckers(item.checker, item.checkerv6)) {
-		item.state = ItemState::Unavailable;
-	}
 }
 
 object_ptr<Ui::BoxContent> ProxiesBoxController::CreateOwningBox(

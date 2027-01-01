@@ -24,8 +24,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_session.h"
 #include "data/data_stories.h"
 #include "data/data_user.h"
-#include "dialogs/dialogs_indexed_list.h"
-#include "history/view/history_view_message.h"
 #include "history/history.h"
 #include "info/profile/info_profile_values.h"
 #include "lang/lang_keys.h"
@@ -34,9 +32,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/mtproto_config.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/chat/chat_style.h"
-#include "ui/effects/outline_segments.h"
 #include "ui/layers/generic_box.h"
-#include "ui/text/text_utilities.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/menu/menu_multiline_action.h"
 #include "ui/widgets/popup_menu.h"
@@ -299,6 +295,18 @@ void SaveChatParticipantKick(
 	}).send();
 }
 
+void RemoveRowsNotIn(
+		not_null<PeerListDelegate*> delegate,
+		Api::ChatParticipants::Members list) {
+	for (auto i = delegate->peerListFullRowsCount(); i != 0;) {
+		const auto row = delegate->peerListRowAt(--i);
+		const auto id = row->peer()->id;
+		if (ranges::find(list, id, &Api::ChatParticipant::id) == end(list)) {
+			delegate->peerListRemoveRow(row);
+		}
+	}
+}
+
 } // namespace
 
 void SaveMemberRank(
@@ -478,9 +486,9 @@ Fn<void(
 				oldRights,
 				newRights,
 				done,
-				[=](const QString &errorType) {
+				[=](const MTP::Error &error) {
 					if (show) {
-						show->showToast(errorType);
+						MTP::ShowErrorFallback(show, error);
 					}
 					if (onFail) {
 						onFail();
@@ -1819,6 +1827,18 @@ void ParticipantsBoxController::loadMoreRows() {
 			const auto &[availableCount, list] = wasRecentRequest
 				? Api::ChatParticipants::ParseRecent(channel, data)
 				: Api::ChatParticipants::Parse(channel, data);
+			if (wasRecentRequest
+				&& (_role == Role::Profile)
+				&& channel->isMegagroup()
+				&& Api::ChatParticipants::ListsAllMembers(
+					channel,
+					availableCount,
+					list)) {
+				RemoveRowsNotIn(delegate(), list);
+				if (availableCount > channel->membersCount()) {
+					channel->session().api().reloadFullPeer(channel);
+				}
+			}
 			for (const auto &data : list) {
 				if (const auto participant = _additional.applyParticipant(
 						data)) {
@@ -3054,7 +3074,7 @@ void EditCustomRankBox(
 				}
 				close();
 			},
-			[=] { state->saving = false; });
+			crl::guard(box, [=] { state->saving = false; }));
 	};
 	field->submits(
 	) | rpl::on_next([=] { save(); }, field->lifetime());

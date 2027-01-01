@@ -21,7 +21,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/media/info_media_widget.h"
 #include "info/profile/info_profile_values.h"
 #include "info/profile/info_profile_widget.h"
-#include "info/stories/info_stories_widget.h"
 #include "info/info_content_widget.h"
 #include "info/info_controller.h"
 #include "info/info_memento.h"
@@ -31,15 +30,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session.h"
 #include "mainwidget.h"
 #include "menu/menu_send.h"
-#include "mtproto/mtproto_config.h"
-#include "settings/cloud_password/settings_cloud_password_email_confirm.h"
 #include "settings/sections/settings_chat.h"
+#include "settings/sections/settings_gift_market.h"
 #include "settings/sections/settings_information.h"
 #include "settings/sections/settings_main.h"
 #include "settings/sections/settings_premium.h"
 #include "settings/sections/settings_shortcuts.h"
 #include "settings/settings_search.h"
-#include "ui/boxes/confirm_box.h"
 #include "ui/boxes/peer_qr_box.h"
 #include "ui/effects/ripple_animation.h" // MaskByDrawer.
 #include "ui/widgets/menu/menu_add_action_callback.h"
@@ -48,9 +45,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/discrete_sliders.h"
 #include "ui/widgets/popup_menu.h"
-#include "ui/widgets/shadow.h"
 #include "ui/wrap/fade_wrap.h"
-#include "ui/search_field_controller.h"
 #include "ui/ui_utility.h"
 #include "window/window_session_controller.h"
 #include "window/window_slide_animation.h"
@@ -89,6 +84,11 @@ const style::InfoTopBar &TopBarStyle(Wrap wrap) {
 	}
 	Core::App().closeWindow(&controller->window());
 	return true;
+}
+
+[[nodiscard]] bool NativeProfile(not_null<ContentMemento*> memento) {
+	const auto profile = dynamic_cast<Profile::Memento*>(memento.get());
+	return profile && profile->nativeProfile();
 }
 
 [[nodiscard]] Fn<Ui::StringWithNumbers(int)> SelectedTitleForMedia(
@@ -177,6 +177,9 @@ void WrapWidget::subscribeToThreadDestroyed() {
 				const auto parent = _controller->parentController();
 				if (CloseWindowRootedAt(parent, topic)) {
 					return;
+				} else if (!parent->windowId().hasChatsList()) {
+					showHistoryAfterThreadDestroyed(topic->history());
+					return;
 				}
 				parent->showBackFromStack(
 					Window::SectionShow(
@@ -194,6 +197,10 @@ void WrapWidget::subscribeToThreadDestroyed() {
 		) | rpl::on_next([=] {
 			const auto parent = _controller->parentController();
 			if (CloseWindowRootedAt(parent, sublist)) {
+				return;
+			} else if (_wrap.current() == Wrap::Narrow
+				&& !parent->windowId().hasChatsList()) {
+				showHistoryAfterThreadDestroyed(sublist->owningHistory());
 				return;
 			}
 			auto keep = base::take(_threadDestroyedLifetime);
@@ -260,6 +267,8 @@ void WrapWidget::setupShortcuts() {
 		return;
 	}
 	_shortcutsSetup = true;
+	const auto boxShown = lifetime().make_state<rpl::variable<bool>>(
+		_controller->parentController()->boxShownValue());
 	const auto isSettings = [=] {
 		return _controller->section().type() == Section::Type::Settings;
 	};
@@ -276,7 +285,9 @@ void WrapWidget::setupShortcuts() {
 	) | rpl::filter([=] {
 		return (Core::App().activeWindow()
 				== &_controller->parentController()->window())
-			&& (requireTopBarSearch() || isSettings() || isContentSearch());
+			&& (requireTopBarSearch()
+				|| (isSettings() && !boxShown->current())
+				|| isContentSearch());
 	}) | rpl::on_next([=](not_null<Shortcuts::Request*> request) {
 		using Command = Shortcuts::Command;
 		request->check(Command::Search) && request->handle([=] {
@@ -436,6 +447,15 @@ void WrapWidget::forceContentRepaint() {
 	_content->update();
 }
 
+void WrapWidget::refreshContent(not_null<ContentWidget*> expected) {
+	if (_mementoTaken || (_content.data() != expected)) {
+		return;
+	}
+	const auto memento = _content->createMemento();
+	memento->setInPlaceRefresh(true);
+	showNewContent(memento.get());
+}
+
 void WrapWidget::setupTop() {
 	if (HasCustomTopBar(_controller.get())
 		|| wrap() == Wrap::Search
@@ -556,6 +576,11 @@ void WrapWidget::setupTopBarMenuToggle() {
 			button->addClickHandler([show, self] {
 				Ui::DefaultShowFillPeerQrBoxCallback(show, self);
 			});
+		} else if (section.settingsType() == ::Settings::GiftMarketId()) {
+			_topBar->addButton(::Settings::CreateGiftMarketBalance(
+				_topBar.data(),
+				_controller.get(),
+				TopBarStyle(wrap()).height));
 		}
 		setupShortcuts();
 	} else if (section.type() == Section::Type::Media) {
@@ -787,6 +812,7 @@ void WrapWidget::showContent(object_ptr<ContentWidget> content) {
 		old.destroy();
 	}
 	_additionalScroll = 0;
+	_content->applyMaxVisibleHeight(_maxVisibleHeight);
 	_content->show();
 	finishShowContent();
 }
@@ -938,12 +964,10 @@ void WrapWidget::showFinishedHook() {
 			showTopBarMenu();
 			if (_topBarMenu) {
 				const auto menu = _topBarMenu->menu();
-				for (const auto &action : menu->actions()) {
+				for (const auto &action : menu->items()) {
 					const auto controlId = "highlight-control-id";
 					if (action->property(controlId).toString() == highlightId) {
-						if (const auto item = menu->itemForAction(action)) {
-							::Settings::HighlightWidget(item);
-						}
+						::Settings::HighlightWidget(action.get());
 						break;
 					}
 				}
@@ -1034,7 +1058,8 @@ bool WrapWidget::returnToFirstStackFrame(
 		&& first->topic() == memento->topic()
 		&& first->sublist() == memento->sublist()
 		&& first->section().type() == memento->section().type()
-		&& first->section().type() == Section::Type::Profile) {
+		&& first->section().type() == Section::Type::Profile
+		&& NativeProfile(first) == NativeProfile(memento)) {
 		_historyStack.resize(1);
 		_controller->showBackFromStack();
 		return true;

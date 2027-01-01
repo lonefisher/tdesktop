@@ -9,7 +9,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "api/api_chat_participants.h"
 #include "apiwrap.h"
-#include "base/random.h"
 #include "base/weak_ptr.h"
 #include "boxes/filters/edit_filter_chats_list.h"
 #include "boxes/peers/edit_participant_box.h"
@@ -212,11 +211,11 @@ void AddBotToGroupBoxController::addBotToGroup(not_null<PeerData*> chat) {
 	}
 	const auto bot = _bot;
 	const auto controller = _controller;
-	const auto close = [=](auto&&...) {
+	const auto close = crl::guard(controller, [=](auto&&...) {
 		using Way = Window::SectionShow::Way;
 		controller->hideLayer();
 		controller->showPeerHistory(chat, Way::ClearStack, ShowAtUnreadMsgId);
-	};
+	});
 	const auto rights = (requestedAddAdmin && _requestedRights != 0)
 		? _requestedRights
 		: (chat->isBroadcast()

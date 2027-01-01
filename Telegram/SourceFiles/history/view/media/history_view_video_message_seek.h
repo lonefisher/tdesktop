@@ -7,9 +7,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "history/view/media/history_view_video_message_shape.h"
 #include "ui/effects/animations.h"
 
-class Painter;
+class QPainter;
 
 namespace Ui {
 struct ChatPaintContext;
@@ -29,21 +30,28 @@ public:
 	void setGrabbed(bool grabbed);
 
 	void paint(
-		Painter &p,
+		QPainter &p,
 		const Ui::ChatPaintContext &context,
 		QRect rthumb,
 		bool shown,
 		bool seeking,
 		float64 playback,
-		bool inTTLViewer);
+		bool inTTLViewer,
+		const VideoMessageDrawn *drawn);
 
 	[[nodiscard]] bool grabPoint(QRect rthumb, QPoint point) const;
+	[[nodiscard]] float64 draggedProgress(
+		QRect rthumb,
+		QPointF offset,
+		float64 progress) const;
 
 	void unloadHeavyPart();
 
 private:
+	[[nodiscard]] bool paired() const;
+	void updateDrawn(const VideoMessageDrawn *drawn);
 	void validateShadow(QSize size) const;
-	void paintShadow(Painter &p, QRect rthumb, float64 shown) const;
+	void paintShadow(QPainter &p, QRect rthumb, float64 shown) const;
 
 	const Fn<void()> _repaint;
 
@@ -53,6 +61,8 @@ private:
 	float64 _progress = 0.;
 	float64 _ghostProgress = 0.;
 	mutable QImage _shadow;
+	std::unique_ptr<VideoMessageDrawn> _drawn;
+	const VideoMessageWeights *_outline = nullptr;
 	bool _shown = false;
 
 };

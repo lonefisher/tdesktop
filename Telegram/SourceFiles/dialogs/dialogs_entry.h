@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "dialogs/dialogs_common.h"
 #include "ui/unread_badge.h"
 
+class QPainter;
 class HistoryItem;
 class History;
 class UserData;
@@ -119,6 +120,10 @@ public:
 		FilterId filterId,
 		QChar letter,
 		not_null<Row*> row);
+	void setPendingClear(bool pending);
+	[[nodiscard]] bool pendingClear() const;
+	void setPendingRemoval(bool pending);
+	[[nodiscard]] bool pendingRemoval() const;
 	void updateChatListEntry();
 	void updateChatListEntryPostponed();
 	void updateChatListEntryHeight();
@@ -163,7 +168,7 @@ public:
 
 	virtual void chatListPreloadData() = 0;
 	virtual void paintUserpic(
-		Painter &p,
+		QPainter &p,
 		Ui::PeerUserpicView &view,
 		const Ui::PaintContext &context) const = 0;
 
@@ -194,6 +199,8 @@ private:
 		IsSavedSublist = (1 << 3),
 		UpdatePostponed = (1 << 4),
 		InUnreadChangeBlock = (1 << 5),
+		PendingRemoval = (1 << 6),
+		PendingClear = (1 << 7),
 	};
 	friend inline constexpr bool is_flag_type(Flag) { return true; }
 	using Flags = base::flags<Flag>;
@@ -204,6 +211,7 @@ private:
 	[[nodiscard]] bool hasUnreadUnmutedForSort() const;
 
 	void setChatListExistence(bool exists);
+	void refreshListVisibility();
 	Row *maybeMainChatListLink(FilterId filterId) const;
 
 	const not_null<Data::Session*> _owner;

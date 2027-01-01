@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/section_memento.h"
 #include "window/section_widget.h"
 
+class QPainter;
 class History;
 class SendFilesBox;
 enum class SendMediaType;
@@ -34,7 +35,7 @@ namespace Api {
 struct MessageToSend;
 struct SendOptions;
 struct SendAction;
-struct VideoCoverEdit;
+struct MediaEdit;
 } // namespace Api
 
 namespace Ui {
@@ -176,7 +177,7 @@ public:
 		FullMsgId context,
 		bool showInMediaView) override;
 	void listPaintEmpty(
-		Painter &p,
+		QPainter &p,
 		const Ui::ChatPaintContext &context) override;
 	QString listElementAuthorRank(not_null<const Element*> view) override;
 	bool listElementHideTopicButton(not_null<const Element*> view) override;
@@ -210,6 +211,7 @@ private:
 	void updateInnerVisibleArea();
 	void updateControlsGeometry();
 	void updateAdaptiveLayout();
+	void refreshBottomShadow();
 	[[nodiscard]] auto createIdentityMementoTyped()
 		-> std::shared_ptr<ScheduledMemento>;
 	void saveState(not_null<ScheduledMemento*> memento);
@@ -235,8 +237,13 @@ private:
 
 	[[nodiscard]] Api::SendAction prepareSendAction(
 		Api::SendOptions options) const;
-	void send();
+	[[nodiscard]] bool showSendMessageError(
+		const TextWithTags &textWithTags) const;
+	void sendScheduled(Api::SendOptions initialOptions);
 	void send(Api::SendOptions options);
+	void sendTextWithTags(
+		TextWithTags textWithTags,
+		Api::SendOptions options);
 	void sendVoice(const Controls::VoiceToSend &data);
 	void sendVoice(
 		const Controls::VoiceToSend &data,
@@ -245,8 +252,7 @@ private:
 		not_null<HistoryItem*> item,
 		Api::SendOptions options,
 		mtpRequestId *const saveEditMsgRequestId,
-		bool spoilered,
-		Api::VideoCoverEdit videoCover);
+		Api::MediaEdit mediaEdit);
 	void highlightSingleNewMessage(const Data::MessagesSlice &slice);
 	void chooseAttach();
 	[[nodiscard]] SendMenu::Details sendMenuDetails() const override;
@@ -298,6 +304,7 @@ private:
 	QPointer<ListWidget> _inner;
 	object_ptr<TopBarWidget> _topBar;
 	object_ptr<Ui::PlainShadow> _topBarShadow;
+	base::unique_qptr<Ui::PlainShadow> _bottomShadow;
 	std::unique_ptr<ComposeControls> _composeControls;
 	QPointer<SendFilesBox> _sendFilesBox;
 	bool _skipScrollEvent = false;

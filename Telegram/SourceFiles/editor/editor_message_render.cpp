@@ -214,6 +214,9 @@ bool MessageRenderer::ready() const {
 void MessageRenderer::createView() {
 	const auto item = _source->item();
 	_element = item ? item->createView(_delegate.get()) : nullptr;
+	if (_element && _element->isHidden()) {
+		_element = nullptr; // a later part of an album has no height
+	}
 	_layoutDirty = true;
 }
 
@@ -316,8 +319,8 @@ QImage MessageRenderer::renderFull(int ratio) {
 	result.setDevicePixelRatio(ratio);
 	result.fill(Qt::transparent);
 
-	auto p = Painter(&result);
-	PainterHighQualityEnabler hq(p);
+	auto p = QPainter(&result);
+	auto hq = PainterHighQualityEnabler(p);
 	const auto rect = Rect(full);
 	auto context = _theme->preparePaintContext(
 		_style.get(),
@@ -331,7 +334,7 @@ QImage MessageRenderer::renderFull(int ratio) {
 	return result;
 }
 
-void MessageRenderer::paintUserpic(Painter &p, int width, int height) {
+void MessageRenderer::paintUserpic(QPainter &p, int width, int height) {
 	if (!_element->displayFromPhoto()) {
 		return;
 	}

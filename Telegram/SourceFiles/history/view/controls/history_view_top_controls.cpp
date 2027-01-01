@@ -8,8 +8,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/controls/history_view_top_controls.h"
 
 #include "apiwrap.h"
-#include "base/binary_guard.h"
 #include "base/call_delayed.h"
+#include "base/invoke_queued.h"
 #include "boxes/peers/edit_peer_requests_box.h"
 #include "calls/calls_instance.h"
 #include "core/application.h"
@@ -283,7 +283,7 @@ void TopControls::setRepliesRootVisible(bool shown) {
 			_repliesRootView->finishAnimating();
 			if (!_repliesRootViewInitScheduled) {
 				_repliesRootViewInitScheduled = true;
-				base::call_delayed(0, _wrap.get(), [=] {
+				InvokeQueued(_wrap.get(), [=] {
 					_repliesRootViewInited = true;
 				});
 			}
@@ -366,6 +366,30 @@ int TopControls::height() const {
 
 rpl::producer<int> TopControls::heightValue() const {
 	return _height.value();
+}
+
+int TopControls::heightToAppear() const {
+	const auto peer = _history->peer;
+	const auto channel = peer->asChannel();
+	const auto hintId = channel ? channel->pinnedMsgIdHint() : MsgId(0);
+	const auto hiddenId = peer->canPinMessages()
+		? MsgId(0)
+		: peer->session().settings().hiddenPinnedMessageId(peer->id);
+	const auto pinned = !_history->unpinningAll()
+		&& (_pinnedBar
+			|| (channel
+				&& (hintId > channel->availableMinId())
+				&& (hintId != hiddenId)
+				&& !_history->isMessageDeleted(hintId)));
+	const auto translate = (_history->translatedTo()
+			|| _history->translationOffered())
+		&& (peer->translationFlag() != PeerData::TranslationFlag::Disabled);
+	return (pinned
+			? std::max(st::historyReplyHeight - _pinnedBarHeight, 0)
+			: 0)
+		+ (translate
+			? std::max(st::historyTranslateBarHeight - _translateBarHeight, 0)
+			: 0);
 }
 
 void TopControls::setupRootView() {
@@ -812,7 +836,7 @@ void TopControls::checkPinnedBarState() {
 		: (migrated && !peerIsChannel(currentPinnedId.peer))
 		? (currentPinnedId.msg - ServerMaxMsgId)
 		: currentPinnedId.msg;
-	if (universalPinnedId == hiddenId) {
+	if (activeThread()->unpinningAll() || universalPinnedId == hiddenId) {
 		if (_pinnedBar) {
 			_pinnedBar->setContent(rpl::single(Ui::MessageBarContent()));
 			_pinnedTracker->reset();

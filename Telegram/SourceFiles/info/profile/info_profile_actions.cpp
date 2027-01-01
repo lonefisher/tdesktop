@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_blocked_peers.h"
 #include "api/api_chat_participants.h"
 #include "api/api_credits.h"
+#include "api/api_news_feed.h"
 #include "api/api_report.h"
 #include "api/api_statistics.h"
 #include "apiwrap.h"
@@ -64,6 +65,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/channel_statistics/earn/earn_format.h"
 #include "info/channel_statistics/earn/earn_icons.h"
 #include "info/channel_statistics/earn/info_channel_earn_list.h"
+#include "info/profile/info_profile_agent_section.h"
 #include "info/profile/info_profile_icon.h"
 #include "info/profile/info_profile_phone_menu.h"
 #include "info/profile/info_profile_text.h"
@@ -94,7 +96,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/popup_menu.h"
-#include "ui/widgets/shadow.h"
 #include "ui/wrap/padding_wrap.h"
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
@@ -104,6 +105,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/vertical_list.h"
 #include "window/window_controller.h" // Window::Controller::show.
 #include "window/window_peer_menu.h"
+#include "window/window_peer_menu_contact.h"
 #include "window/window_separate_id.h"
 #include "window/window_session_controller.h"
 
@@ -797,8 +799,8 @@ void DeleteContactNote(
 	)).done([=] {
 		user->setNote(TextWithEntities());
 	}).fail([=](const MTP::Error &error) {
-		if (showError) {
-			showError(error.description());
+		if (showError && !MTP::IgnoreError(error)) {
+			showError(error.type());
 		}
 	}).send();
 }
@@ -809,7 +811,7 @@ void DeleteContactNote(
 		not_null<UserData*> user) {
 	auto allNotesText = user->session().changes().peerFlagsValue(
 		user,
-		Data::PeerUpdate::Flag::FullInfo
+		Data::PeerUpdate::Flag::ContactNote
 	) | rpl::map([=] {
 		return user->note();
 	});
@@ -868,9 +870,10 @@ void DeleteContactNote(
 		addAction({
 			.text = tr::lng_delete_note(tr::now),
 			.handler = [=] {
-				DeleteContactNote(user, [=](const QString &error) {
+				const auto failed = [=](const QString &error) {
 					controller->showToast(error);
-				});
+				};
+				DeleteContactNote(user, crl::guard(controller, failed));
 			},
 			.isAttention = true,
 		});
@@ -1523,7 +1526,10 @@ BlockPart DetailsFiller::makeInfo() {
 					}
 				}
 			}
-			if (Ui::SkipTranslate(selected ? full : about)) {
+			const auto translate = selected
+				? label->toTextWithEntities(request.selection)
+				: about;
+			if (Ui::SkipTranslate(&peer->session(), translate)) {
 				return;
 			}
 			auto item = (selected
@@ -1534,12 +1540,7 @@ BlockPart DetailsFiller::makeInfo() {
 					Ui::TranslateBox,
 					peer,
 					MsgId(),
-					(selected
-						? Ui::Text::Mid(
-							full,
-							request.selection.from,
-							request.selection.to - request.selection.from)
-						: about),
+					translate,
 					false));
 			});
 		});
@@ -2101,7 +2102,7 @@ BlockPart DetailsFiller::makePersonalChannel(not_null<UserData*> user) {
 			preview->resize(0, st::infoLabeled.style.font->height);
 			preview->paintRequest(
 			) | rpl::on_next([=] {
-				auto p = Painter(preview);
+				auto p = QPainter(preview);
 				const auto item = state->item;
 				if (!item) {
 					p.setPen(st::infoPersonalChannelDateLabel.textFg);
@@ -2822,6 +2823,9 @@ void DetailsFiller::buildBlocks() {
 	_blocks.add(makeInfo());
 	if (const auto user = _peer->asUser()) {
 		_blocks.add(makeAddAsContact(user));
+		if (user->isBot() && !_topic && !_sublist) {
+			AddAgentBotSections(_blocks, _controller, user);
+		}
 		addBotVerify();
 		if (const auto info = user->botInfo.get()) {
 			if (info->hasMainApp) {
@@ -3224,15 +3228,30 @@ void ActionsFiller::addLeaveChannelAction(not_null<ChannelData*> channel) {
 
 void ActionsFiller::addJoinChannelAction(
 		not_null<ChannelData*> channel) {
-	using namespace rpl::mappers;
-	auto joinVisible = AmInChannelValue(channel)
-		| rpl::map(!_1)
+	auto newsMode = Api::NewsAvailableValue(&channel->session())
+		| rpl::map([=](bool available) {
+			return available && channel->isBroadcast();
+		})
 		| rpl::start_spawning(_wrap->lifetime());
+	auto joinVisible = rpl::combine(
+		AmInChannelValue(channel),
+		rpl::duplicate(newsMode)
+	) | rpl::map([=](bool amIn, bool news) {
+		return news ? !channel->amParticipant() : !amIn;
+	}) | rpl::start_spawning(_wrap->lifetime());
 	AddActionButton(
 		_wrap,
-		tr::lng_profile_join_channel(),
+		rpl::conditional(
+			std::move(newsMode),
+			tr::lng_channel_add_to_news(),
+			tr::lng_profile_join_channel()),
 		rpl::duplicate(joinVisible),
-		[=] { channel->session().api().joinChannel(channel); },
+		[=] {
+			using Mode = ApiWrap::JoinChannelMode;
+			channel->session().api().joinChannel(
+				channel,
+				channel->isBroadcast() ? Mode::News : Mode::Chats);
+		},
 		&st::infoIconAddMember);
 	_wrap->add(object_ptr<Ui::SlideWrap<Ui::FixedHeightWidget>>(
 		_wrap,

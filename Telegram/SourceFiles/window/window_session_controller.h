@@ -65,6 +65,7 @@ class FormController;
 namespace Ui {
 class LayerWidget;
 class ChatStyle;
+enum class ChatSurface : uchar;
 class ChatTheme;
 struct ChatThemeKey;
 struct ChatPaintContext;
@@ -102,6 +103,7 @@ class CachedIconFactory;
 } // namespace HistoryView::Reactions
 
 namespace Settings {
+class BuyStarsHandler;
 struct HighlightArgs;
 } // namespace Settings
 
@@ -200,6 +202,11 @@ struct SectionShow {
 		copy.childColumn = true;
 		return copy;
 	}
+	[[nodiscard]] SectionShow withStoryBoostsRequired() const {
+		auto copy = *this;
+		copy.storyBoostsRequired = true;
+		return copy;
+	}
 
 	MessageHighlightId highlight;
 	int highlightPartOffsetHint = 0;
@@ -218,6 +225,8 @@ struct SectionShow {
 	bool allowDuplicateInStack = false;
 	bool slideFromBottom = false;
 	bool silentMissingMessage = false;
+	bool fromNews = false;
+	bool storyBoostsRequired = false;
 	Origin origin;
 
 };
@@ -340,6 +349,10 @@ public:
 
 	[[nodiscard]] virtual std::shared_ptr<ChatHelpers::Show> uiShow();
 
+	bool forwardDroppedPost(
+		not_null<Data::Thread*> thread,
+		not_null<const QMimeData*> data);
+
 protected:
 	void fullInfoLoadedHook(not_null<PeerData*> peer);
 
@@ -372,7 +385,7 @@ private:
 
 	void showMessageByLinkResolved(
 		not_null<HistoryItem*> item,
-		const PeerByLinkInfo &info);
+		const SectionShow &params);
 	void showPeerByLinkResolved(
 		not_null<PeerData*> peer,
 		const PeerByLinkInfo &info);
@@ -489,6 +502,9 @@ public:
 	void closeCommunity();
 	const rpl::variable<Data::CommunityInfo*> &openedCommunity() const;
 
+	void openNews();
+	void closeNews();
+
 	void setActiveChatEntry(Dialogs::RowDescriptor row);
 	void setActiveChatEntry(Dialogs::Key key);
 	Dialogs::RowDescriptor activeChatEntryCurrent() const;
@@ -517,10 +533,13 @@ public:
 
 	void showEditPeerBox(PeerData *peer);
 
-	void enableGifPauseReason(GifPauseReason reason);
-	void disableGifPauseReason(GifPauseReason reason);
+	[[nodiscard]] rpl::lifetime pauseGifs(GifPauseReason reason);
+	void setRoundPlayingGifsPaused(bool paused);
 	rpl::producer<> gifPauseLevelChanged() const {
 		return _gifPauseLevelChanged.events();
+	}
+	void notifyGifPauseLevelChanged() {
+		_gifPauseLevelChanged.fire({});
 	}
 	bool isGifPausedAtLeastFor(GifPauseReason reason) const;
 	void floatPlayerAreaUpdated();
@@ -616,7 +635,8 @@ public:
 		bool showInMediaView,
 		MessageContext message,
 		const Data::StoriesContext *stories = nullptr,
-		std::optional<TimeId> videoTimestampOverride = {});
+		std::optional<TimeId> videoTimestampOverride = {},
+		Fn<void()> opened = nullptr);
 	bool openSharedStory(HistoryItem *item);
 	bool openFakeItemStory(
 		FullMsgId fakeItemId,
@@ -630,7 +650,8 @@ public:
 
 	void showInNewWindow(
 		SeparateId id,
-		MsgId msgId = ShowAtUnreadMsgId);
+		MsgId msgId = ShowAtUnreadMsgId,
+		const MessageHighlightId &highlight = {});
 
 	void toggleChooseChatTheme(
 		not_null<PeerData*> peer,
@@ -645,6 +666,12 @@ public:
 	}
 	void setMainSectionShown(bool value) {
 		_mainSectionShown = value;
+	}
+	[[nodiscard]] rpl::producer<bool> mainWidgetShownValue() const {
+		return _mainWidgetShown.value();
+	}
+	void setMainWidgetShownValue(rpl::producer<bool> shown) {
+		_mainWidgetShown = std::move(shown);
 	}
 
 	[[nodiscard]] bool chatsForceDisplayWide() const {
@@ -687,7 +714,12 @@ public:
 		const Data::CloudTheme &data,
 		const Data::WallPaper &paper,
 		Data::CloudThemeType type);
-	void setChatStyleTheme(const std::shared_ptr<Ui::ChatTheme> &theme);
+	void setChatStyleTheme(
+		const std::shared_ptr<Ui::ChatTheme> &theme,
+		Ui::ChatSurface surface = {});
+	[[nodiscard]] std::shared_ptr<Ui::ChatTheme> chatStyleTheme() const {
+		return _chatStyleTheme.lock();
+	}
 	void clearCachedChatThemes();
 	void pushLastUsedChatTheme(const std::shared_ptr<Ui::ChatTheme> &theme);
 	[[nodiscard]] not_null<Ui::ChatTheme*> currentChatTheme() const;
@@ -705,7 +737,8 @@ public:
 	void openPeerStory(
 		not_null<PeerData*> peer,
 		StoryId storyId,
-		Data::StoriesContext context);
+		Data::StoriesContext context,
+		bool onlyLive = false);
 	void openPeerStories(
 		PeerId peerId,
 		std::optional<Data::StorySourcesList> list = std::nullopt,
@@ -713,7 +746,8 @@ public:
 		bool afterReload = false);
 
 	[[nodiscard]] Ui::ChatPaintContext preparePaintContext(
-		Ui::ChatPaintContextArgs &&args);
+		Ui::ChatPaintContextArgs &&args,
+		const Ui::ChatStyle *style = nullptr);
 	[[nodiscard]] not_null<const Ui::ChatStyle*> chatStyle() const {
 		return _chatStyle.get();
 	}
@@ -749,6 +783,7 @@ public:
 		-> std::unique_ptr<HistoryView::SubsectionTabs>;
 	void dropSubsectionTabs();
 
+	void showStarsTopUp();
 	void showStarGiftAuction(const QString &slug);
 	void showStarGiftAuction(uint64 giftId);
 
@@ -757,6 +792,7 @@ public:
 	void setHighlightControlId(const QString &id);
 	[[nodiscard]] QString highlightControlId() const;
 	[[nodiscard]] bool takeHighlightControlId(const QString &id);
+	[[nodiscard]] bool takeStoryBoostsRequired();
 	void checkHighlightControl(
 		const QString &id,
 		QWidget *widget,
@@ -779,8 +815,11 @@ private:
 	void setupShortcuts();
 	void setupScreenshotProtection();
 	void checkOpenedFilter();
+	void enableGifPauseReason(GifPauseReason reason);
+	void disableGifPauseReason(GifPauseReason reason);
 	void suggestArchiveAndMute();
 	void activateFirstChatsFilter();
+	void applyActiveChatsFilter(FilterId id);
 
 	int minimalThreeColumnWidth() const;
 	int countDialogsWidthFromRatio(int bodyWidth) const;
@@ -802,6 +841,7 @@ private:
 	void setupPremiumToast();
 
 	void pushDefaultChatBackground();
+	void refreshDefaultChatBubbles();
 	void cacheChatTheme(
 		CachedThemeKey key,
 		const Data::CloudTheme &data,
@@ -856,10 +896,13 @@ private:
 	const std::unique_ptr<SendingAnimation> _sendingAnimation;
 
 	std::unique_ptr<Passport::FormController> _passportForm;
+	rpl::variable<bool> _mainWidgetShown = false;
 	std::unique_ptr<FiltersMenu> _filters;
 
+	base::flat_map<GifPauseReason, int> _gifPauseCounts;
 	GifPauseReasons _gifPauseReasons = 0;
 	rpl::event_stream<> _gifPauseLevelChanged;
+	rpl::lifetime _roundPlayingPause;
 
 	// Depends on _gifPause*.
 	const std::unique_ptr<ChatHelpers::TabbedSelector> _tabbedSelector;
@@ -886,6 +929,7 @@ private:
 
 	rpl::event_stream<ChatHelpers::FileChosen> _stickerOrEmojiChosen;
 	QPointer<SectionWidget> _activeLayerSection;
+	bool _storyBoostsRequired = false;
 
 	PeerData *_showEditPeer = nullptr;
 	rpl::variable<Data::Folder*> _openedFolder;
@@ -921,6 +965,7 @@ private:
 	std::unique_ptr<HistoryView::SubsectionTabs> _savedSubsectionTabs;
 	rpl::lifetime _savedSubsectionTabsLifetime;
 
+	std::unique_ptr<Settings::BuyStarsHandler> _buyStars;
 	rpl::lifetime _starGiftAuctionLifetime;
 	rpl::lifetime _showCloudPasswordLifetime;
 

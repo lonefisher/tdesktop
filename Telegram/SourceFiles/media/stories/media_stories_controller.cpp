@@ -8,7 +8,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/stories/media_stories_controller.h"
 
 #include "base/power_save_blocker.h"
-#include "base/qt_signal_producer.h"
 #include "base/unixtime.h"
 #include "boxes/peers/prepare_short_info_box.h"
 #include "boxes/report_messages_box.h"
@@ -32,7 +31,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/reactions/history_view_reactions_strip.h"
 #include "history/view/history_view_paid_reaction_toast.h"
 #include "history/history_location_manager.h"
-#include "info/stories/info_stories_common.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "media/audio/media_audio.h"
@@ -48,13 +46,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/stories/media_stories_sibling.h"
 #include "media/stories/media_stories_slider.h"
 #include "media/stories/media_stories_stealth.h"
+#include "media/stories/media_stories_undo.h"
 #include "media/stories/media_stories_view.h"
 #include "payments/payments_reaction_process.h"
-#include "settings/settings_credits_graphics.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/boxes/report_box_graphics.h"
 #include "ui/controls/send_button.h"
-#include "ui/text/text_utilities.h"
 #include "ui/toast/toast.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
@@ -66,6 +63,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_media_view.h"
 #include "styles/style_userpic_button.h"
 
+#include <QtGui/QPainter>
 #include <QtGui/QWindow>
 
 namespace Media::Stories {
@@ -647,7 +645,7 @@ QMargins Controller::repostCaptionPadding() const {
 }
 
 void Controller::drawRepostInfo(
-		Painter &p,
+		QPainter &p,
 		int x,
 		int y,
 		int availableWidth) const {
@@ -1892,17 +1890,16 @@ void Controller::toggleInProfileRequested(bool inProfile) {
 	if (!story || !story->peer()->isSelf()) {
 		return;
 	}
+	const auto parent = QPointer<QWidget>(uiShow()->toastParent());
+	const auto session = &story->owner().session();
+	const auto id = story->fullId();
 	if (!inProfile
 		&& v::is<Data::StoriesContextAlbum>(_context.data)
 		&& (v::get<Data::StoriesContextAlbum>(_context.data).id
 			!= Data::kStoriesAlbumIdArchive)) {
 		moveFromShown();
 	}
-	story->owner().stories().toggleInProfileList(
-		{ story->fullId() },
-		inProfile);
-	const auto channel = story->peer()->isChannel();
-	uiShow()->showToast(PrepareToggleInProfileToast(channel, 1, inProfile));
+	ToggleInProfileWithUndo(session, { id }, inProfile, parent);
 }
 
 void Controller::moveFromShown() {
@@ -2029,48 +2026,6 @@ void Controller::updatePowerSaveBlocker(const Player::TrackState &state) {
 		[=] { return _wrap->window()->windowHandle(); });
 }
 
-Ui::Toast::Config PrepareToggleInProfileToast(
-		bool channel,
-		int count,
-		bool inProfile) {
-	return {
-		.text = (inProfile
-			? (count == 1
-				? (channel
-					? tr::lng_stories_channel_save_done
-					: tr::lng_stories_save_done)(
-						tr::now,
-						tr::bold)
-				: (channel
-					? tr::lng_stories_channel_save_done_many
-					: tr::lng_stories_save_done_many)(
-						tr::now,
-						lt_count,
-						count,
-						tr::bold)).append(
-							'\n').append((channel
-								? tr::lng_stories_channel_save_done_about
-								: tr::lng_stories_save_done_about)(tr::now))
-			: (count == 1
-				? (channel
-					? tr::lng_stories_channel_archive_done
-					: tr::lng_stories_archive_done)(
-						tr::now,
-						tr::marked)
-				: (channel
-					? tr::lng_stories_channel_archive_done_many
-					: tr::lng_stories_archive_done_many)(
-						tr::now,
-						lt_count,
-						count,
-						tr::marked))),
-		.st = &st::storiesActionToast,
-		.duration = (inProfile
-			? Data::Stories::kInProfileToastDuration
-			: Ui::Toast::kDefaultDuration),
-	};
-}
-
 Ui::Toast::Config PrepareTogglePinToast(
 		bool channel,
 		int count,
@@ -2172,10 +2127,7 @@ ClickHandlerPtr MakeUrlAreaHandler(
 				const auto slug = raw.mid(
 					prefix.size()
 				).split('&').front().split('#').front();
-				Core::ResolveAndShowUniqueGift(
-					strong->uiShow(),
-					slug,
-					::Settings::DarkCreditsEntryBoxStyle());
+				Core::ResolveAndShowUniqueGift(strong->uiShow(), slug, true);
 			} else {
 				HiddenUrlClickHandler::onClick(context);
 			}

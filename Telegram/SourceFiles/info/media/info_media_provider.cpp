@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_chat.h"
 #include "data/data_document.h"
 #include "data/data_forum_topic.h"
+#include "data/data_histories.h"
 #include "data/data_peer_values.h"
 #include "data/data_saved_sublist.h"
 #include "data/data_session.h"
@@ -29,7 +30,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_facade.h"
 #include "storage/storage_shared_media.h"
 
+#include "styles/style_chat_helpers.h"
 #include "styles/style_overview.h"
+
+#include <QtGui/QPainter>
 
 namespace Info::Media {
 namespace {
@@ -37,6 +41,76 @@ namespace {
 constexpr auto kPreloadedScreensCount = 4;
 constexpr auto kPreloadedScreensCountFull
 	= kPreloadedScreensCount + 1 + kPreloadedScreensCount;
+
+[[nodiscard]] bool IsSquareCell(Type type) {
+	return (type == Type::Photo)
+		|| (type == Type::Video)
+		|| (type == Type::PhotoVideo);
+}
+
+class UnavailableItem final : public BaseLayout {
+public:
+	UnavailableItem(
+		not_null<Overview::Layout::Delegate*> delegate,
+		not_null<HistoryItem*> item,
+		Type type);
+
+	void initDimensions() override;
+	int32 resizeGetHeight(int32 width) override;
+	void paint(
+		QPainter &p,
+		const QRect &clip,
+		TextSelection selection,
+		const Overview::Layout::PaintContext *context) override;
+
+private:
+	const Type _type;
+
+};
+
+UnavailableItem::UnavailableItem(
+	not_null<Overview::Layout::Delegate*> delegate,
+	not_null<HistoryItem*> item,
+	Type type)
+: ItemBase(delegate, item)
+, _type(type) {
+}
+
+void UnavailableItem::initDimensions() {
+	if (IsSquareCell(_type)) {
+		_maxw = 2 * st::overviewPhotoMinSize;
+		_minh = _maxw;
+	} else if (_type == Type::GIF) {
+		_maxw = std::max(st::inlineMediaHeight, st::inlineResultsMinWidth);
+		_minh = st::inlineMediaHeight + st::inlineResultsSkip;
+	} else {
+		_minh = MinItemHeight(_type, 0);
+	}
+}
+
+int32 UnavailableItem::resizeGetHeight(int32 width) {
+	if (IsSquareCell(_type)) {
+		_width = std::min(width, _maxw);
+		_height = _width;
+	} else {
+		_width = width;
+		_height = _minh;
+	}
+	return _height;
+}
+
+void UnavailableItem::paint(
+		QPainter &p,
+		const QRect &clip,
+		TextSelection selection,
+		const Overview::Layout::PaintContext *context) {
+	const auto selected = (selection == FullSelection);
+	p.fillRect(0, 0, _width, _height, st::overviewPhotoBg);
+	if (selected) {
+		p.fillRect(0, 0, _width, _height, st::overviewPhotoSelectOverlay);
+	}
+	paintBottomRightCheckbox(p, selected, context);
+}
 
 } // namespace
 
@@ -200,10 +274,21 @@ bool Provider::isPossiblyMyPeerId(PeerId peerId) const {
 }
 
 std::optional<int> Provider::fullCount() {
-	return _slice.fullCount();
+	const auto clearing = [](not_null<PeerData*> peer) {
+		const auto history = peer->owner().historyLoaded(peer);
+		return history && history->pendingClear();
+	};
+	if (clearing(_peer) && (!_migrated || clearing(_migrated))) {
+		return 0;
+	}
+	const auto count = _slice.fullCount();
+	return count
+		? std::make_optional(std::max(0, *count - _hiddenCount))
+		: std::nullopt;
 }
 
 void Provider::restart() {
+	_hiddenCount = 0;
 	_layouts.clear();
 	_universalAroundId = kDefaultAroundId;
 	_idsLimit = kMinimalIdsLimit;
@@ -287,6 +372,7 @@ rpl::producer<> Provider::refreshed() {
 
 std::vector<ListSection> Provider::fillSections(
 		not_null<Overview::Layout::Delegate*> delegate) {
+	_hiddenCount = 0;
 	markLayoutsStale();
 	const auto guard = gsl::finally([&] { clearStaleLayouts(); });
 
@@ -445,7 +531,7 @@ SparseIdsMergedSlice::Key Provider::sliceKey(
 void Provider::itemRemoved(not_null<const HistoryItem*> item) {
 	const auto id = GetUniversalId(item);
 	const auto i = _layouts.find(id);
-	if (i == end(_layouts)) {
+	if (i == end(_layouts) || i->second.item->getItem() != item) {
 		return;
 	}
 	_layoutRemoved.fire(i->second.item.get());
@@ -472,31 +558,27 @@ FullMsgId Provider::computeFullId(
 BaseLayout *Provider::getLayout(
 		UniversalMsgId universalId,
 		not_null<Overview::Layout::Delegate*> delegate) {
+	auto &data = _controller->session().data();
 	auto it = _layouts.find(universalId);
-	if (it == _layouts.end()) {
-		if (auto layout = createLayout(universalId, delegate, _type)) {
-			layout->initDimensions();
-			it = _layouts.emplace(
-				universalId,
-				std::move(layout)).first;
-		} else {
+	const auto item = (it == end(_layouts))
+		? data.message(computeFullId(universalId))
+		: it->second.item->getItem().get();
+	if (!item) {
+		return nullptr;
+	} else if (data.histories().pendingMessages().hidden(item)) {
+		++_hiddenCount;
+		return nullptr;
+	}
+	if (it == end(_layouts)) {
+		auto layout = CreateLayout(delegate, item, _type);
+		if (!layout) {
 			return nullptr;
 		}
+		layout->initDimensions();
+		it = _layouts.emplace(universalId, std::move(layout)).first;
 	}
 	it->second.stale = false;
 	return it->second.item.get();
-}
-
-std::unique_ptr<BaseLayout> Provider::createLayout(
-		UniversalMsgId universalId,
-		not_null<Overview::Layout::Delegate*> delegate,
-		Type type) {
-	const auto item = _controller->session().data().message(
-		computeFullId(universalId));
-	if (!item) {
-		return nullptr;
-	}
-	return CreateLayout(delegate, item, type);
 }
 
 std::unique_ptr<BaseLayout> CreateLayout(
@@ -504,6 +586,10 @@ std::unique_ptr<BaseLayout> CreateLayout(
 		not_null<HistoryItem*> item,
 		Type type,
 		bool globalSearch) {
+	if (type != Type::RoundFile
+		&& !item->computeUnavailableReason().isEmpty()) {
+		return std::make_unique<UnavailableItem>(delegate, item, type);
+	}
 	const auto getPhoto = [&]() -> PhotoData* {
 		if (const auto media = item->media()) {
 			return media->photo();
@@ -584,6 +670,13 @@ std::unique_ptr<BaseLayout> CreateLayout(
 		return nullptr;
 	}
 	Unexpected("Type in ListWidget::createLayout()");
+}
+
+bool LayoutAvailabilityChanged(not_null<const BaseLayout*> layout) {
+	const auto blank = dynamic_cast<const UnavailableItem*>(layout.get());
+	const auto unavailable
+		= !layout->getItem()->computeUnavailableReason().isEmpty();
+	return (blank != nullptr) != unavailable;
 }
 
 ListItemSelectionData Provider::computeSelectionData(

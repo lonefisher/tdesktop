@@ -34,6 +34,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session.h"
 #include "settings/sections/settings_premium.h"
 #include "settings/settings_common.h"
+#include "storage/storage_account.h"
 #include "ui/chat/chat_style.h"
 #include "ui/chat/chat_theme.h"
 #include "ui/effects/path_shift_gradient.h"
@@ -41,7 +42,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/toast/toast.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/discrete_sliders.h"
-#include "ui/painter.h"
 #include "ui/ui_utility.h"
 #include "ui/vertical_list.h"
 #include "window/themes/window_theme.h"
@@ -55,6 +55,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
 
+#include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QWidget>
@@ -244,6 +245,9 @@ PreviewWrap::PreviewWrap(
 	) | rpl::on_next([=] {
 		update();
 	}, lifetime());
+
+	session->downloaderTaskFinished(
+	) | rpl::on_next([=] { update(); }, lifetime());
 
 	session->data().viewResizeRequest(
 	) | rpl::on_next([=](not_null<Element*> view) {
@@ -545,7 +549,7 @@ void PreviewWrap::highlightUsedLink(
 }
 
 void PreviewWrap::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 
 	p.translate(_position);
 
@@ -1532,20 +1536,24 @@ struct AuthorSelector {
 [[nodiscard]] AuthorSelector AuthorRowSelector(
 		not_null<Main::Session*> session,
 		FullReplyTo reply,
-		Fn<void(not_null<Data::Thread*>)> chosen) {
+		Fn<void(not_null<PeerListRow*>)> clicked) {
 	const auto item = session->data().message(reply.messageId);
 	if (!item) {
 		return {};
 	}
-	const auto displayFrom = item->displayFrom();
-	const auto from = displayFrom ? displayFrom : item->from().get();
-	if (!from->isUser() || from == item->history()->peer || from->isSelf()) {
+	const auto from = item->displayFrom();
+	if (!from
+		|| !from->isUser()
+		|| from == item->history()->peer
+		|| from->isSelf()) {
 		return {};
 	}
 
 	class AuthorController final : public PeerListController {
 	public:
-		AuthorController(not_null<PeerData*> peer, Fn<void()> click)
+		AuthorController(
+			not_null<PeerData*> peer,
+			Fn<void(not_null<PeerListRow*>)> click)
 		: _peer(peer)
 		, _click(std::move(click)) {
 		}
@@ -1561,13 +1569,8 @@ struct AuthorSelector {
 		void loadMoreRows() override {
 		}
 		void rowClicked(not_null<PeerListRow*> row) override {
-			if (RecipientRow::ShowLockedError(
-					this,
-					row,
-					WriteMoneyRestrictionError)) {
-				return;
-			} else if (const auto onstack = _click) {
-				onstack();
+			if (const auto onstack = _click) {
+				onstack(row);
 			}
 		}
 		Main::Session &session() const override {
@@ -1576,7 +1579,7 @@ struct AuthorSelector {
 
 	private:
 		const not_null<PeerData*> _peer;
-		Fn<void()> _click;
+		Fn<void(not_null<PeerListRow*>)> _click;
 		rpl::lifetime _lifetime;
 
 	};
@@ -1589,15 +1592,12 @@ struct AuthorSelector {
 		tr::lng_reply_in_author()));
 	Ui::AddSkip(container);
 
-	const auto activate = [=] {
-		chosen(from->owner().history(from));
-	};
 	const auto delegate = container->lifetime().make_state<
 		PeerListContentDelegateSimple
 	>();
 	const auto controller = container->lifetime().make_state<
 		AuthorController
-	>(from, activate);
+	>(from, std::move(clicked));
 	controller->setStyleOverrides(&st::peerListSingleRow);
 	const auto content = container->add(object_ptr<PeerListContent>(
 		container,
@@ -1638,7 +1638,7 @@ struct AuthorSelector {
 	return {
 		.content = std::move(result),
 		.overrideKey = overrideKey,
-		.activate = activate,
+		.activate = [=] { controller->rowClicked(content->rowAt(0)); },
 	};
 }
 
@@ -1663,7 +1663,12 @@ void ShowReplyToChatBox(
 			_authorRow = AuthorRowSelector(
 				session,
 				reply,
-				[=](Chosen thread) { _singleChosen.fire_copy(thread); });
+				[=](not_null<PeerListRow*> row) {
+					if (!showLockedError(row)) {
+						const auto peer = row->peer();
+						_singleChosen.fire_copy(peer->owner().history(peer));
+					}
+				});
 			if (_authorRow.content) {
 				setStyleOverrides(&st::peerListSmallSkips);
 			}
@@ -1733,6 +1738,9 @@ void ShowReplyToChatBox(
 		const auto history = thread->owningHistory();
 		const auto topicRootId = thread->topicRootId();
 		const auto monoforumPeerId = thread->monoforumPeerId();
+		// Clear first: the read may restore a stored edit to keep open.
+		history->clearLocalEditDraft(topicRootId, monoforumPeerId);
+		history->session().local().readDraftsWithCursors(history);
 		const auto draft = history->localDraft(topicRootId, monoforumPeerId);
 		const auto textWithTags = draft
 			? draft->textWithTags
@@ -1740,13 +1748,14 @@ void ShowReplyToChatBox(
 		const auto cursor = draft ? draft->cursor : MessageCursor();
 		reply.topicRootId = topicRootId;
 		reply.monoforumPeerId = monoforumPeerId;
-		history->setLocalDraft(std::make_unique<Data::Draft>(
+		auto replacement = std::make_unique<Data::Draft>(
 			textWithTags,
 			reply,
 			SuggestOptions(),
 			cursor,
-			Data::WebPageDraft()));
-		history->clearLocalEditDraft(topicRootId, monoforumPeerId);
+			draft ? draft->webpage : Data::WebPageDraft());
+		replacement->aiApplied = draft && draft->aiApplied;
+		history->setLocalDraft(std::move(replacement));
 		history->session().changes().entryUpdated(
 			thread,
 			Data::EntryUpdate::Flag::LocalDraftSet);

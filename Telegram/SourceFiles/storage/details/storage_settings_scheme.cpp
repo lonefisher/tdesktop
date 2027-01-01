@@ -7,7 +7,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "storage/details/storage_settings_scheme.h"
 
-#include "boxes/send_files_box.h"
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "core/update_checker.h"
@@ -729,10 +728,7 @@ bool ReadSetting(
 		stream >> v;
 		if (!CheckStreamStatus(stream)) return false;
 
-		// If cConfigScale() has value then it was set via command line.
-		if (cConfigScale() == style::kScaleAuto) {
-			SetScaleChecked(v);
-		}
+		SetScaleChecked(v);
 	} break;
 
 	case dbiLangOld: { // deprecated

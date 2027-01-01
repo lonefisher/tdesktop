@@ -8,7 +8,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/mtp_instance.h"
 
 #include "mtproto/details/mtproto_dcenter.h"
-#include "mtproto/details/mtproto_rsa_public_key.h"
 #include "mtproto/special_config_request.h"
 #include "mtproto/session.h"
 #include "mtproto/mtproto_config.h"
@@ -16,7 +15,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/config_loader.h"
 #include "mtproto/sender.h"
 #include "storage/localstorage.h"
-#include "calls/calls_instance.h"
 #include "main/main_account.h" // Account::configUpdated.
 #include "core/application.h"
 #include "core/core_settings.h"
@@ -87,6 +85,8 @@ public:
 	// Thread safe.
 	[[nodiscard]] QString deviceModel() const;
 	[[nodiscard]] QString systemVersion() const;
+	[[nodiscard]] crl::time connectTimeoutHint(DcId dcId) const;
+	void setConnectTimeoutHint(DcId dcId, crl::time timeout);
 
 	// Main thread.
 	void requestConfig();
@@ -101,6 +101,7 @@ public:
 
 	[[nodiscard]] auto nonPremiumDelayedRequests() const
 	-> rpl::producer<mtpRequestId>;
+	[[nodiscard]] rpl::producer<mtpRequestId> floodDelayedRequests() const;
 	[[nodiscard]] rpl::producer<> frozenErrorReceived() const;
 
 	void restart();
@@ -206,6 +207,7 @@ private:
 	Session *findSession(ShiftedDcId shiftedDcId);
 	not_null<Session*> startSession(ShiftedDcId shiftedDcId);
 	void scheduleSessionDestroy(ShiftedDcId shiftedDcId);
+	[[nodiscard]] ShiftedDcId chooseDestroyKeyDcId(DcId dcId) const;
 	[[nodiscard]] not_null<QThread*> getThreadForDc(ShiftedDcId shiftedDcId);
 
 	void applyDomainIps(
@@ -243,10 +245,14 @@ private:
 	mutable QMutex _deviceModelMutex;
 	QString _customDeviceModel;
 
+	mutable QMutex _connectTimeoutHintsMutex;
+	base::flat_map<DcId, crl::time> _connectTimeoutHints;
+	crl::time _lastConnectTimeoutHint = 0;
+
 	rpl::variable<DcId> _mainDcId = Fields::kDefaultMainDc;
 	bool _mainDcIdForced = false;
 	base::flat_map<DcId, std::unique_ptr<Dcenter>> _dcenters;
-	std::vector<std::unique_ptr<Dcenter>> _dcentersToDestroy;
+	base::flat_map<ShiftedDcId, std::unique_ptr<Dcenter>> _dcentersToDestroy;
 	rpl::event_stream<DcId> _dcTemporaryKeyChanged;
 
 	Session *_mainSession = nullptr;
@@ -300,6 +306,7 @@ private:
 	Fn<void(ShiftedDcId shiftedDcId)> _sessionResetHandler;
 
 	rpl::event_stream<mtpRequestId> _nonPremiumDelayedRequests;
+	rpl::event_stream<mtpRequestId> _floodDelayedRequests;
 	rpl::event_stream<> _frozenErrorReceived;
 
 	base::Timer _checkDelayedTimer;
@@ -362,13 +369,7 @@ Instance::Private::Private(
 		auto dcId = key->dcId();
 		auto shiftedDcId = dcId;
 		if (isKeysDestroyer()) {
-			shiftedDcId = MTP::destroyKeyNextDcId(shiftedDcId);
-
-			// There could be several keys for one dc if we're destroying them.
-			// Place them all in separate shiftedDcId so that they won't conflict.
-			while (_keysForWrite.find(shiftedDcId) != _keysForWrite.cend()) {
-				shiftedDcId = MTP::destroyKeyNextDcId(shiftedDcId);
-			}
+			shiftedDcId = chooseDestroyKeyDcId(dcId);
 		}
 		_keysForWrite[shiftedDcId] = key;
 		addDc(shiftedDcId, std::move(key));
@@ -384,6 +385,11 @@ Instance::Private::Private(
 		if (_configLoader) {
 			_configLoader->setProxyEnabled(_proxySettings.isEnabled());
 		}
+	}, _lifetime);
+
+	Core::App().proxyChanges(
+	) | rpl::on_next([=](const Core::Application::ProxyChange &) {
+		_httpUnixtimeLoader = nullptr;
 	}, _lifetime);
 }
 
@@ -408,7 +414,10 @@ void Instance::Private::resolveProxyDomain(const QString &host) {
 				const QString &host,
 				const QStringList &ips,
 				crl::time expireAt) {
-			applyDomainIps(host, ips, expireAt);
+			if (!ips.isEmpty()) {
+				applyDomainIps(host, ips, expireAt);
+			}
+			_instance->proxyDomainResolved(host, ips, expireAt);
 		});
 	}
 	_domainResolver->resolve(host);
@@ -454,7 +463,6 @@ void Instance::Private::applyDomainIps(
 			session->refreshOptions();
 		}
 	}
-	_instance->proxyDomainResolved(host, ips, expireAt);
 }
 
 void Instance::Private::setGoodProxyDomain(
@@ -556,7 +564,11 @@ void Instance::Private::badConfigurationError(const ProxyData &proxy) {
 }
 
 void Instance::Private::syncHttpUnixtime() {
-	if (base::unixtime::http_valid() || _httpUnixtimeLoader) {
+	// Only a fake-TLS MTProto proxy needs this request going around it.
+	if (base::unixtime::http_valid()
+		|| _httpUnixtimeLoader
+		|| (_proxySettings.isEnabled()
+			&& _proxySettings.selected().type != ProxyData::Type::Mtproto)) {
 		return;
 	}
 	_httpUnixtimeLoader = std::make_unique<SpecialConfigRequest>([=] {
@@ -577,6 +589,10 @@ rpl::producer<ShiftedDcId> Instance::Private::restartsByTimeout() const {
 auto Instance::Private::nonPremiumDelayedRequests() const
 -> rpl::producer<mtpRequestId> {
 	return _nonPremiumDelayedRequests.events();
+}
+
+rpl::producer<mtpRequestId> Instance::Private::floodDelayedRequests() const {
+	return _floodDelayedRequests.events();
 }
 
 rpl::producer<> Instance::Private::frozenErrorReceived() const {
@@ -676,22 +692,13 @@ void Instance::Private::cancel(mtpRequestId requestId) {
 
 	DEBUG_LOG(("MTP Info: Cancel request %1.").arg(requestId));
 	const auto shiftedDcId = queryRequestByDc(requestId);
-	auto msgId = mtpMsgId(0);
-	{
-		QWriteLocker locker(&_requestMapLock);
-		auto it = _requestMap.find(requestId);
-		if (it != _requestMap.end()) {
-			msgId = *(mtpMsgId*)(it->second->constData() + 4);
-			_requestMap.erase(it);
-		}
-	}
 	unregisterRequest(requestId);
 	for (auto &[dcId, waiters] : _authWaiters) {
 		waiters.erase(ranges::remove(waiters, requestId), end(waiters));
 	}
 	if (shiftedDcId) {
 		const auto session = getSession(std::abs(*shiftedDcId));
-		session->cancel(requestId, msgId);
+		session->cancel(requestId);
 	}
 
 	QMutexLocker locker(&_parserMapLock);
@@ -833,7 +840,7 @@ not_null<Dcenter*> Instance::Private::addDc(
 void Instance::Private::removeDc(ShiftedDcId shiftedDcId) {
 	const auto i = _dcenters.find(shiftedDcId);
 	if (i != _dcenters.end()) {
-		_dcentersToDestroy.push_back(std::move(i->second));
+		_dcentersToDestroy.emplace(shiftedDcId, std::move(i->second));
 		_dcenters.erase(i);
 	}
 }
@@ -909,14 +916,7 @@ void Instance::Private::addKeysForDestroy(AuthKeysList &&keys) {
 	Expects(isKeysDestroyer());
 
 	for (auto &key : keys) {
-		const auto dcId = key->dcId();
-		auto shiftedDcId = MTP::destroyKeyNextDcId(dcId);
-
-		// There could be several keys for one dc if we're destroying them.
-		// Place them all in separate shiftedDcId so that they won't conflict.
-		while (_keysForWrite.find(shiftedDcId) != _keysForWrite.cend()) {
-			shiftedDcId = MTP::destroyKeyNextDcId(shiftedDcId);
-		}
+		const auto shiftedDcId = chooseDestroyKeyDcId(key->dcId());
 		_keysForWrite[shiftedDcId] = key;
 
 		addDc(shiftedDcId, std::move(key));
@@ -961,6 +961,22 @@ QString Instance::Private::deviceModel() const {
 
 QString Instance::Private::systemVersion() const {
 	return _systemVersion;
+}
+
+crl::time Instance::Private::connectTimeoutHint(DcId dcId) const {
+	QMutexLocker lock(&_connectTimeoutHintsMutex);
+	const auto i = _connectTimeoutHints.find(dcId);
+	return (i != end(_connectTimeoutHints))
+		? std::max(i->second, _lastConnectTimeoutHint)
+		: _lastConnectTimeoutHint;
+}
+
+void Instance::Private::setConnectTimeoutHint(
+		DcId dcId,
+		crl::time timeout) {
+	QMutexLocker lock(&_connectTimeoutHintsMutex);
+	_connectTimeoutHints[dcId] = timeout;
+	_lastConnectTimeoutHint = timeout;
 }
 
 void Instance::Private::unpaused() {
@@ -1084,12 +1100,11 @@ void Instance::Private::sendRequest(
 		request->after = getRequest(afterRequestId);
 
 		if (request->after) {
-			// Check if this after request is waiting in _dependentRequests.
-			// This happens if it was after some other request and failed
-			// to wait for it, but that other request is still processed.
-			QMutexLocker locker(&_dependentRequestsLock);
-			const auto i = _dependentRequests.find(afterRequestId);
-			if (i != end(_dependentRequests)) {
+			auto locker = QMutexLocker(&_dependentRequestsLock);
+			if (_dependentRequests.contains(afterRequestId)
+				|| ranges::any_of(_delayedRequests, [&](const auto &entry) {
+					return entry.first == afterRequestId;
+				})) {
 				_dependentRequests.emplace(requestId, afterRequestId);
 				return;
 			}
@@ -1126,6 +1141,28 @@ void Instance::Private::unregisterRequest(mtpRequestId requestId) {
 		toRemove.emplace(requestId);
 
 		QMutexLocker locker(&_dependentRequestsLock);
+		if (const auto parent = _dependentRequests.take(requestId)) {
+			auto reparented = std::vector<mtpRequestId>();
+			for (auto &[resendingId, afterId] : _dependentRequests) {
+				if (afterId == requestId) {
+					afterId = *parent;
+					reparented.push_back(resendingId);
+				}
+			}
+			locker.unlock();
+			QWriteLocker requestLocker(&_requestMapLock);
+			const auto parentIt = _requestMap.find(*parent);
+			const auto parentRequest = (parentIt == _requestMap.cend())
+				? SerializedRequest()
+				: parentIt->second;
+			for (const auto resendingId : reparented) {
+				const auto it = _requestMap.find(resendingId);
+				if (it != _requestMap.cend()) {
+					it->second->after = parentRequest;
+				}
+			}
+			return;
+		}
 
 		auto handling = 0;
 		do {
@@ -1677,6 +1714,7 @@ bool Instance::Private::onErrorDefault(
 		}
 
 		auto secs = 1;
+		auto floodDelay = false;
 		auto nonPremiumDelay = false;
 		if (code < 0 || code >= 500) {
 			auto body = mtpTypeId(0);
@@ -1702,8 +1740,10 @@ bool Instance::Private::onErrorDefault(
 		} else if (m1.hasMatch()) {
 			secs = m1.captured(1).toInt();
 //			if (secs >= 60) return false;
+			floodDelay = true;
 		} else if (m2.hasMatch()) {
 			secs = m2.captured(1).toInt();
+			floodDelay = true;
 			nonPremiumDelay = true;
 		} else if (m3.hasMatch()) {
 			secs = m3.captured(1).toInt();
@@ -1721,6 +1761,9 @@ bool Instance::Private::onErrorDefault(
 
 		checkDelayedRequests();
 
+		if (floodDelay) {
+			_floodDelayedRequests.fire_copy(requestId);
+		}
 		if (nonPremiumDelay) {
 			_nonPremiumDelayedRequests.fire_copy(requestId);
 		}
@@ -1840,6 +1883,16 @@ void Instance::Private::scheduleSessionDestroy(ShiftedDcId shiftedDcId) {
 	});
 }
 
+ShiftedDcId Instance::Private::chooseDestroyKeyDcId(DcId dcId) const {
+	auto result = MTP::destroyKeyNextDcId(dcId);
+
+	// Several keys for one dc each get a separate shiftedDcId.
+	while (_keysForWrite.contains(result)
+		|| _dcentersToDestroy.contains(result)) {
+		result = MTP::destroyKeyNextDcId(result);
+	}
+	return result;
+}
 
 not_null<QThread*> Instance::Private::getThreadForDc(
 		ShiftedDcId shiftedDcId) {
@@ -1951,8 +2004,10 @@ void Instance::Private::performKeyDestroy(ShiftedDcId shiftedDcId) {
 void Instance::Private::completedKeyDestroy(ShiftedDcId shiftedDcId) {
 	Expects(isKeysDestroyer());
 
+	if (!_keysForWrite.remove(shiftedDcId)) {
+		return;
+	}
 	removeDc(shiftedDcId);
-	_keysForWrite.erase(shiftedDcId);
 	killSession(shiftedDcId);
 	if (_dcenters.empty()) {
 		_allKeysDestroyed.fire({});
@@ -2108,6 +2163,10 @@ rpl::producer<mtpRequestId> Instance::nonPremiumDelayedRequests() const {
 	return _private->nonPremiumDelayedRequests();
 }
 
+rpl::producer<mtpRequestId> Instance::floodDelayedRequests() const {
+	return _private->floodDelayedRequests();
+}
+
 rpl::producer<> Instance::frozenErrorReceived() const {
 	return _private->frozenErrorReceived();
 }
@@ -2216,6 +2275,14 @@ QString Instance::deviceModel() const {
 
 QString Instance::systemVersion() const {
 	return _private->systemVersion();
+}
+
+crl::time Instance::connectTimeoutHint(DcId dcId) const {
+	return _private->connectTimeoutHint(dcId);
+}
+
+void Instance::setConnectTimeoutHint(DcId dcId, crl::time timeout) {
+	_private->setConnectTimeoutHint(dcId, timeout);
 }
 
 void Instance::setUpdatesHandler(Fn<void(const Response&)> handler) {

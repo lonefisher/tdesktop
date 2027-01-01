@@ -28,8 +28,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/image/image_prepare.h"
 #include "ui/style/style_palette_colorizer.h"
 #include "ui/text/format_values.h"
-#include "ui/text/text_utilities.h"
-#include "ui/toast/toast.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/fields/special_fields.h"
 #include "ui/widgets/buttons.h"
@@ -138,15 +136,15 @@ BackgroundSelector::BackgroundSelector(
 }
 
 void BackgroundSelector::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	auto p = QPainter(this);
 
 	const auto left = _thumbnailSize + st::themesSmallSkip;
 
 	p.setPen(st::boxTextFg);
 	p.setFont(st::boxTextFont);
-	p.drawTextLeft(left, 0, width(), _imageText);
+	Ui::DrawTextLeft(p, left, 0, width(), _imageText);
 
-	p.drawPixmapLeft(0, 0, width(), _thumbnail);
+	Ui::DrawPixmapLeft(p, 0, 0, width(), _thumbnail);
 }
 
 int BackgroundSelector::resizeGetHeight(int newWidth) {
@@ -163,8 +161,8 @@ void BackgroundSelector::updateThumbnail() {
 		QImage::Format_ARGB32_Premultiplied);
 	back.setDevicePixelRatio(style::DevicePixelRatio());
 	{
-		Painter p(&back);
-		PainterHighQualityEnabler hq(p);
+		auto p = QPainter(&back);
+		auto hq = PainterHighQualityEnabler(p);
 
 		const auto &pix = _background;
 		int sx = (pix.width() > pix.height()) ? ((pix.width() - pix.height()) / 2) : 0;
@@ -746,7 +744,7 @@ void CreateForExistingBox(
 		if (event->type() == QEvent::KeyPress) {
 			const auto key = static_cast<QKeyEvent*>(event.get())->key();
 			if (key == Qt::Key_Enter || key == Qt::Key_Return) {
-				done();
+				box->triggerButton(0);
 				return base::EventFilterResult::Cancel;
 			}
 		}
@@ -765,17 +763,20 @@ void SaveTheme(
 
 	using Data::CloudTheme;
 
-	const auto save = [=](const CloudTheme &fields) {
+	const auto session = &window->account().session();
+	const auto save = crl::guard(window, [=](const CloudTheme &fields) {
 		unlock();
-		window->show(Box(SaveThemeBox, window, fields, palette));
-	};
+		if (window->maybeSession() == session) {
+			window->show(Box(SaveThemeBox, window, fields, palette));
+		}
+	});
 	if (cloud.id) {
-		window->account().session().api().request(MTPaccount_GetTheme(
+		session->api().request(MTPaccount_GetTheme(
 			MTP_string(Data::CloudThemes::Format()),
 			MTP_inputTheme(MTP_long(cloud.id), MTP_long(cloud.accessHash))
 		)).done([=](const MTPTheme &result) {
 			result.match([&](const MTPDtheme &data) {
-				save(CloudTheme::Parse(&window->account().session(), data));
+				save(CloudTheme::Parse(session, data));
 			});
 		}).fail([=] {
 			save(CloudTheme());

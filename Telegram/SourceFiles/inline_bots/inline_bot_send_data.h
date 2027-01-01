@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "data/data_drafts.h"
 #include "history/history_location_manager.h"
 
 #include <memory>
@@ -64,6 +65,12 @@ public:
 	virtual std::optional<Data::LocationPoint> getLocationPoint() const {
 		return std::nullopt;
 	}
+	virtual auto webPageRequest() const
+	-> std::optional<MTPmessages_GetWebPagePreview> {
+		return std::nullopt;
+	}
+	virtual void applyWebPage(const MTPMessageMedia &media) {
+	}
 	virtual QString getLayoutTitle(const Result *owner) const;
 	virtual QString getLayoutDescription(const Result *owner) const;
 
@@ -82,6 +89,7 @@ public:
 	struct SentMessageFields {
 		TextWithEntities text;
 		MTPMessageMedia media = MTP_messageMediaEmpty();
+		bool invertMedia = false;
 	};
 	virtual SentMessageFields getSentMessageFields() const = 0;
 
@@ -103,21 +111,28 @@ public:
 		not_null<Main::Session*> session,
 		const QString &message,
 		const EntitiesInText &entities,
-		bool/* noWebPage*/)
+		const Data::WebPageDraft &webpage)
 	: SendDataCommon(session)
 	, _message(message)
-	, _entities(entities) {
+	, _entities(entities)
+	, _webpage(webpage) {
 	}
 
 	bool isValid() const override {
 		return !_message.isEmpty();
 	}
 
+	auto webPageRequest() const
+	-> std::optional<MTPmessages_GetWebPagePreview> override;
+	void applyWebPage(const MTPMessageMedia &media) override;
+
 	SentMessageFields getSentMessageFields() const override;
 
 private:
 	QString _message;
 	EntitiesInText _entities;
+	Data::WebPageDraft _webpage;
+	MTPMessageMedia _media = MTP_messageMediaEmpty();
 
 };
 
@@ -242,11 +257,13 @@ public:
 		not_null<Main::Session*> session,
 		const QString &firstName,
 		const QString &lastName,
-		const QString &phoneNumber)
+		const QString &phoneNumber,
+		const QString &vcard)
 	: SendDataCommon(session)
 	, _firstName(firstName)
 	, _lastName(lastName)
-	, _phoneNumber(phoneNumber) {
+	, _phoneNumber(phoneNumber)
+	, _vcard(vcard) {
 	}
 
 	bool isValid() const override {
@@ -258,7 +275,7 @@ public:
 	QString getLayoutDescription(const Result *owner) const override;
 
 private:
-	QString _firstName, _lastName, _phoneNumber;
+	QString _firstName, _lastName, _phoneNumber, _vcard;
 
 };
 

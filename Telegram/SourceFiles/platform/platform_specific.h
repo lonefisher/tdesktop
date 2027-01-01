@@ -11,6 +11,10 @@ namespace Core {
 enum class QuitReason;
 } // namespace Core
 
+namespace Core::Cli {
+struct Activation;
+} // namespace Core::Cli
+
 namespace Data {
 class LocationPoint;
 } // namespace Data
@@ -20,15 +24,11 @@ namespace Platform {
 void start();
 void finish();
 
-// Passed to the instance relaunched from its original location after an
-// App Translocation fix, so a relaunch that is still translocated stops
-// instead of trying again.
-inline constexpr auto kUntranslocatedArgument = "-untranslocated";
-
 // Returns false when startup must stop right away: the process was
 // started by macOS from a read-only translocated copy of the bundle and
 // either relaunched itself from the original location or told the user.
-[[nodiscard]] bool CheckAppTranslocation();
+[[nodiscard]] bool CheckAppTranslocation(
+	const Core::Cli::Activation &activation);
 
 enum class PermissionStatus {
 	Granted,
@@ -75,6 +75,12 @@ void LaunchMaps(const Data::LocationPoint &point, Fn<void()> fail);
 [[nodiscard]] QString LocalizedCurrencyName(
 	const QString &currency,
 	const QString &languageId);
+struct CoreCounts {
+	int physical = 0;
+	int performance = 0;
+};
+[[nodiscard]] CoreCounts CountCores();
+[[nodiscard]] std::vector<QString> KeyboardLanguages();
 
 #if QT_VERSION < QT_VERSION_CHECK(6, 5, 0)
 [[nodiscard]] std::optional<bool> IsDarkMode();

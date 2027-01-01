@@ -14,13 +14,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/peers/edit_peer_invite_links.h"
 #include "boxes/peers/edit_peer_usernames_list.h"
 #include "boxes/add_contact_box.h"
-#include "boxes/peer_list_controllers.h"
 #include "boxes/premium_limits_box.h"
 #include "boxes/username_box.h"
 #include "chat_helpers/emoji_suggestions_widget.h"
 #include "data/data_changes.h"
 #include "data/data_channel.h"
-#include "data/data_chat.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "info/profile/info_profile_values.h"
@@ -30,8 +28,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/settings_common.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/controls/userpic_button.h"
-#include "ui/text/text_utilities.h"
-#include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/fields/special_fields.h"
 #include "ui/widgets/box_content_divider.h"
 #include "ui/widgets/buttons.h"
@@ -200,6 +196,7 @@ private:
 	void showUsernamePending();
 	void showUsernameEmpty();
 	[[nodiscard]] EditPeerTypeData collectData() const;
+	void continueSubmit(Fn<void(EditPeerTypeData)> done);
 	void requestInviteLinksCount(Fn<void(int)> done);
 	void confirmApplyToInviteLinks(
 		EditPeerTypeData data,
@@ -306,6 +303,46 @@ void Controller::submit(Fn<void(EditPeerTypeData)> done) {
 		}
 	}
 
+	const auto channel = _peer->asChannel();
+	if (!channel
+		|| channel->hasLocation()
+		|| !_dataSavedValue
+		|| _dataSavedValue->privacy != Privacy::HasUsername
+		|| privacy != Privacy::NoUsername
+		|| channel->username().isEmpty()) {
+		continueSubmit(std::move(done));
+		return;
+	}
+	const auto editable = channel->editableUsername();
+	const auto link = channel->session().createInternalLink(
+		editable.isEmpty() ? channel->username() : editable);
+	const auto proceed = crl::guard(this, [=] {
+		continueSubmit(done);
+	});
+	const auto deactivateText = _isGroup
+		? tr::lng_manage_peer_make_private_hide_link_group
+		: tr::lng_manage_peer_make_private_hide_link;
+	const auto removeText = _isGroup
+		? tr::lng_manage_peer_make_private_text_group
+		: tr::lng_manage_peer_make_private_text;
+	_show->showBox(Ui::MakeConfirmBox({
+		.text = (editable.isEmpty() ? deactivateText : removeText)(
+			tr::now,
+			lt_link,
+			tr::bold(link),
+			tr::marked),
+		.confirmed = [=](Fn<void()> close) {
+			close();
+			proceed();
+		},
+		.confirmText = tr::lng_continue(),
+		.title = (_isGroup
+			? tr::lng_manage_peer_make_private_title_group
+			: tr::lng_manage_peer_make_private_title)(),
+	}));
+}
+
+void Controller::continueSubmit(Fn<void(EditPeerTypeData)> done) {
 	const auto data = collectData();
 	if (!_dataSavedValue
 		|| !_peer->isChannel()

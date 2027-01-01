@@ -100,7 +100,7 @@ struct ViewButton::Inner {
 	void toggleRipple(bool pressed, int height);
 
 	const Kind kind;
-	const style::margins &margins;
+	not_null<const style::margins*> margins;
 	const ClickHandlerPtr link;
 	const Fn<void()> updateCallback;
 	Data::Media *media = nullptr;
@@ -123,7 +123,7 @@ ViewButton::Inner::Inner(
 	uint8 colorIndex,
 	Fn<void()> updateCallback)
 : kind(Kind::Giveaway)
-, margins(st::historyViewButtonMargins)
+, margins(&st::historyViewButtonMargins)
 , link(MakeMediaButtonClickHandler(media))
 , updateCallback(std::move(updateCallback))
 , media(media)
@@ -137,7 +137,7 @@ ViewButton::Inner::Inner(
 	uint8 colorIndex,
 	Fn<void()> updateCallback)
 : kind(Kind::RichMessage)
-, margins(st::historyViewButtonMargins)
+, margins(&st::historyViewButtonMargins)
 , link(MakeRichMessageButtonClickHandler(itemId))
 , updateCallback(std::move(updateCallback))
 , itemId(itemId)
@@ -153,7 +153,7 @@ void ViewButton::Inner::createRipple(int height) {
 	ripple = std::make_unique<Ui::RippleAnimation>(
 		st::defaultRippleAnimation,
 		Ui::RippleAnimation::RoundRectMask(
-			QSize(lastWidth, height - margins.top() - margins.bottom()),
+			QSize(lastWidth, height - margins->top() - margins->bottom()),
 			radius),
 		updateCallback);
 }
@@ -209,9 +209,15 @@ void ViewButton::resized() const {
 int ViewButton::height() const {
 	return (_inner->kind == Kind::RichMessage)
 		? (st::historyPageButtonHeight
-			+ _inner->margins.top()
-			+ _inner->margins.bottom())
+			+ _inner->margins->top()
+			+ _inner->margins->bottom())
 		: st::historyViewButtonHeight;
+}
+
+void ViewButton::setFlat(bool flat) {
+	_inner->margins = flat
+		? &st::historyViewButtonFlatMargins
+		: &st::historyViewButtonMargins;
 }
 
 bool ViewButton::belowMessageInfo() const {
@@ -219,7 +225,7 @@ bool ViewButton::belowMessageInfo() const {
 }
 
 void ViewButton::draw(
-		Painter &p,
+		QPainter &p,
 		const QRect &r,
 		const Ui::ChatPaintContext &context) {
 	const auto st = context.st;
@@ -246,15 +252,20 @@ void ViewButton::draw(
 				? _inner->text.maxWidth()
 				: availableWidth;
 			p.setPen(cache->icon);
-			_inner->text.drawElided(
+			_inner->text.draw(
 				p,
-				r.left()
-					+ padding.left()
-					+ (availableWidth - textWidth) / 2,
-				r.top() + padding.top(),
-				textWidth,
-				1,
-				style::al_top);
+				{
+					.position = QPoint(
+						r.left()
+							+ padding.left()
+							+ (availableWidth - textWidth) / 2,
+						r.top() + padding.top()),
+					.availableWidth = textWidth,
+					.align = style::al_top,
+					.palette = context.textPalette,
+					.paused = context.paused,
+					.elisionLines = 1,
+				});
 		}
 	} else {
 		const auto radius = st::historyPagePreview.radius;
@@ -264,19 +275,24 @@ void ViewButton::draw(
 				_inner->ripple = nullptr;
 			}
 		}
-		PainterHighQualityEnabler hq(p);
+		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
 		p.setBrush(cache->bg);
 		p.drawRoundedRect(r, radius, radius);
 
 		p.setPen(cache->icon);
-		_inner->text.drawElided(
+		_inner->text.draw(
 			p,
-			r.left(),
-			r.top() + (r.height() - _inner->text.minHeight()) / 2,
-			r.width(),
-			1,
-			style::al_top);
+			{
+				.position = QPoint(
+					r.left(),
+					r.top() + (r.height() - _inner->text.minHeight()) / 2),
+				.availableWidth = r.width(),
+				.align = style::al_top,
+				.palette = context.textPalette,
+				.paused = context.paused,
+				.elisionLines = 1,
+			});
 
 		if (_inner->externalLink) {
 			const auto &icon = st::msgBotKbUrlIcon;
@@ -327,7 +343,7 @@ QRect ViewButton::countRect(const QRect &r) const {
 		r.left(),
 		r.top() + r.height() - height(),
 		r.width(),
-		height()) - _inner->margins;
+		height()) - *_inner->margins;
 }
 
 } // namespace HistoryView

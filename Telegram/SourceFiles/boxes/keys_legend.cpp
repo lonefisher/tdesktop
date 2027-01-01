@@ -19,7 +19,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/text/text.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/scroll_area.h"
-#include "ui/painter.h"
 #include "ui/round_rect.h"
 #include "window/window_controller.h"
 
@@ -27,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_keys_legend.h"
 #include "styles/style_layers.h"
 
+#include <QtGui/QPainter>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QKeyEvent>
 
@@ -236,6 +236,10 @@ using KeysMap = base::flat_map<QKeySequence, base::flat_set<Command>>;
 				tr::lng_shortcuts_chat_self(tr::now),
 			},
 			{
+				{ ShiftKey(), SpaceKey() },
+				tr::lng_dialogs_select(tr::now),
+			},
+			{
 				caps(Command::ShowChatMenu),
 				tr::lng_shortcuts_show_chat_menu(tr::now),
 			},
@@ -254,6 +258,20 @@ using KeysMap = base::flat_map<QKeySequence, base::flat_set<Command>>;
 			{
 				{ AltKey(), tr::lng_keys_legend_click(tr::now) },
 				tr::lng_keys_legend_quick_preview(tr::now),
+			},
+		},
+	});
+	result.push_back({
+		.title = tr::lng_menu_calls(tr::now),
+		.rows = {
+			{ caps(Command::StartCall), tr::lng_call_start(tr::now) },
+			{
+				caps(Command::ToggleCallMicrophone),
+				tr::lng_shortcuts_call_microphone(tr::now),
+			},
+			{
+				caps(Command::ToggleCallCamera),
+				tr::lng_shortcuts_call_camera(tr::now),
 			},
 		},
 	});
@@ -428,6 +446,9 @@ using KeysMap = base::flat_map<QKeySequence, base::flat_set<Command>>;
 				[](const Row &row) { return row.keys.isEmpty(); }),
 			rows.end());
 	}
+	std::erase_if(result, [](const Section &section) {
+		return section.rows.empty();
+	});
 	return result;
 }
 
@@ -582,7 +603,7 @@ int Columns::resizeGetHeight(int newWidth) {
 }
 
 void Columns::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 	const auto st = PanelSt();
 	const auto padding = st::keysLegendPanelPadding;
 	const auto gap = st::keysLegendColumnGap;
@@ -688,7 +709,7 @@ void KeysLegendLayer::resizeEvent(QResizeEvent *e) {
 }
 
 void KeysLegendLayer::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	auto p = QPainter(this);
 	_roundRect.paint(p, rect());
 	p.setPen(st::windowFg);
 	p.setFont(st::keysLegendHeaderStyle.font);

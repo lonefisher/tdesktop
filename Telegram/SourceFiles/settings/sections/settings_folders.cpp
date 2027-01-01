@@ -29,8 +29,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/settings_builder.h"
 #include "settings/settings_common_session.h"
 #include "ui/boxes/confirm_box.h"
-#include "ui/layers/generic_box.h"
-#include "ui/text/text_utilities.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/box_content_divider.h"
 #include "ui/widgets/buttons.h"
@@ -305,7 +303,7 @@ void FilterRowButton::setColorIndexProgress(float64 progress) {
 }
 
 void FilterRowButton::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 
 	const auto over = isOver() || isDown();
 	if (_state == State::Normal) {
@@ -348,7 +346,8 @@ void FilterRowButton::paintEvent(QPaintEvent *e) {
 
 	p.setFont(st::contactsStatusFont);
 	p.setPen(st::contactsStatusFg);
-	p.drawTextLeft(
+	Ui::DrawTextLeft(
+		p,
 		left,
 		st::contactsPadding.top() + st::contactsStatusTop,
 		width(),
@@ -966,13 +965,15 @@ void BuildTopContent(SectionBuilder &builder, rpl::producer<> showFinished) {
 		}, verticalLayout->lifetime());
 		verticalLayout->add(std::move(icon.widget));
 
-		verticalLayout->add(
+		const auto about = verticalLayout->add(
 			object_ptr<Ui::FlatLabel>(
 				verticalLayout,
 				tr::lng_filters_about(),
 				st::settingsFilterDividerLabel),
 			st::settingsFilterDividerLabelPadding,
-			style::al_top)->setTryMakeSimilarLines(true);
+			style::al_top);
+		about->setTryMakeSimilarLines(true);
+		about->setNaturalWidth(st::boxWidth);
 
 		verticalLayout->geometryValue(
 		) | rpl::on_next([=](const QRect &r) {

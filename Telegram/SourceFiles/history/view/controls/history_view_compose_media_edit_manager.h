@@ -7,12 +7,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
-#include "api/api_common.h"
+#include "api/api_editing.h"
 #include "base/unique_qptr.h"
 #include "history/view/controls/history_view_video_cover_uploader.h"
 
 namespace ChatHelpers {
 class Show;
+class TabbedPanel;
 } // namespace ChatHelpers
 
 namespace SendMenu {
@@ -23,17 +24,21 @@ struct Action;
 namespace Ui {
 class RpWidget;
 class PopupMenu;
+class DropdownMenu;
 } // namespace Ui
 
 class Image;
 class HistoryItem;
-class Painter;
+class QPainter;
 
 namespace HistoryView {
+
+class Element;
 
 class MediaEditManager final {
 public:
 	MediaEditManager();
+	void setViewLookup(Fn<Element*(const HistoryItem*)> lookup);
 
 	void start(
 		not_null<HistoryItem*> item,
@@ -46,20 +51,26 @@ public:
 
 	void showMenu(
 		not_null<Ui::RpWidget*> parent,
-		Fn<void()> finished,
 		bool hasCaptionText,
 		std::shared_ptr<ChatHelpers::Show> show = nullptr);
 
+	void setupReplaceHover(
+		not_null<Ui::RpWidget*> button,
+		not_null<QWidget*> panelsParent,
+		Fn<bool()> hasCaptionText,
+		std::shared_ptr<ChatHelpers::Show> show);
+
 	[[nodiscard]] Image *mediaPreview();
 	static void PaintPreviewHover(
-		Painter &p,
+		QPainter &p,
 		QRect rect,
 		float64 opacity);
-	void paintCoverUpload(Painter &p, QRect to);
+	void paintCoverUpload(QPainter &p, QRect to);
 
+	[[nodiscard]] Api::MediaEdit mediaEdit();
+	[[nodiscard]] bool hasReplacementGif() const;
 	[[nodiscard]] bool spoilered() const;
 	[[nodiscard]] bool invertCaption() const;
-	[[nodiscard]] Api::VideoCoverEdit videoCover();
 	[[nodiscard]] bool videoCoverUploading() const;
 
 	[[nodiscard]] SendMenu::Details sendMenuDetails(
@@ -75,18 +86,34 @@ public:
 	[[nodiscard]] static bool CanEditVideoCover(not_null<HistoryItem*> item);
 
 private:
-	void editVideoCover(std::shared_ptr<ChatHelpers::Show> show);
+	void fillMenu(
+		Ui::PopupMenu *popup,
+		bool hasCaptionText,
+		std::shared_ptr<ChatHelpers::Show> show);
+	void chooseGif(std::shared_ptr<ChatHelpers::Show> show);
+	[[nodiscard]] Api::VideoCoverEdit videoCover();
+	void editVideoCover(
+		std::shared_ptr<ChatHelpers::Show> show,
+		Editor::CoverSource source);
 	void removeVideoCover();
 	void resetCover();
 
 	base::unique_qptr<Ui::PopupMenu> _menu;
+	base::unique_qptr<Ui::DropdownMenu> _hoverMenu;
+	base::unique_qptr<ChatHelpers::TabbedPanel> _gifPanel;
+	QPointer<Ui::RpWidget> _replaceButton;
+	QPointer<QWidget> _panelsParent;
+	rpl::lifetime _hoverLifetime;
+	std::shared_ptr<Api::AlbumOrder> _albumOrder;
+	Fn<Element*(const HistoryItem*)> _lookupView;
 	HistoryItem *_item = nullptr;
+	DocumentData *_replacementGif = nullptr;
 	bool _spoilered = false;
 	bool _invertCaption = false;
 	bool _coverCleared = false;
 
 	VideoCoverUploader _coverUploader;
-	rpl::lifetime _coverClearedLifetime;
+	rpl::lifetime _previewLifetime;
 
 	rpl::event_stream<> _updateRequests;
 

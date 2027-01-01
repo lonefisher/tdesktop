@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <QtCore/QDateTime>
 
+#include <limits>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -526,6 +527,7 @@ int EmbedV2Signatures() {
 		return -1;
 	}
 
+	const auto payload = envelope->payload();
 	const auto result = BuildV2Envelope(
 		envelope->channel,
 		envelope->target,
@@ -534,7 +536,7 @@ int EmbedV2Signatures() {
 		envelope->manifest,
 		envelope->manifestSignature,
 		signatures,
-		envelope->payload);
+		QByteArray::fromRawData(payload.data(), int(payload.size())));
 	const auto name = V2UnsignedFile.left(
 		V2UnsignedFile.size() - int(strlen(".unsigned")));
 	if (!VerifyPackedV2(result, *keys, envelope->channel, envelope->target)
@@ -746,6 +748,16 @@ int main(int argc, char *argv[])
 		}
 	}
 
+#ifdef Q_OS_MACOS
+	const auto executable = V2Channel
+		? files.indexOf(
+			QFileInfo(remove + "Telegram.app/Contents/MacOS/Telegram"))
+		: -1;
+	if (targetarmac && executable >= 0) {
+		// This path aligns ARM64 code to 4 bytes when packed first.
+		files.move(executable, 0);
+	}
+#endif
 	QByteArray result;
 	{
 		QBuffer buffer(&result);
@@ -841,8 +853,30 @@ int main(int argc, char *argv[])
 
 	lzma_stream stream = LZMA_STREAM_INIT;
 
-	int preset = 9 | LZMA_PRESET_EXTREME;
-	lzma_ret ret = lzma_easy_encoder(&stream, preset, LZMA_CHECK_CRC64);
+	constexpr auto preset = 9 | LZMA_PRESET_EXTREME;
+	auto ret = LZMA_OK;
+#ifdef Q_OS_MACOS
+	if (executable >= 0) {
+		auto options = lzma_options_lzma();
+		if (lzma_lzma_preset(&options, preset)) {
+			return -1;
+		}
+		if (targetarmac) {
+			options.lc = 2;
+			options.lp = 2;
+		}
+		const auto filter = targetarmac ? LZMA_FILTER_ARM64 : LZMA_FILTER_X86;
+		lzma_filter filters[] = {
+			{ filter, nullptr },
+			{ LZMA_FILTER_LZMA2, &options },
+			{ LZMA_VLI_UNKNOWN, nullptr },
+		};
+		ret = lzma_stream_encoder(&stream, filters, LZMA_CHECK_CRC64);
+	} else
+#endif
+	{
+		ret = lzma_easy_encoder(&stream, preset, LZMA_CHECK_CRC64);
+	}
 	if (ret != LZMA_OK) {
 		const char *msg;
 		switch (ret) {
@@ -893,7 +927,10 @@ int main(int argc, char *argv[])
 
 	stream = LZMA_STREAM_INIT;
 
-	ret = lzma_stream_decoder(&stream, UINT64_MAX, LZMA_CONCATENATED);
+	ret = lzma_stream_decoder(
+		&stream,
+		std::numeric_limits<uint64_t>::max(),
+		LZMA_CONCATENATED);
 	if (ret != LZMA_OK) {
 		const char *msg;
 		switch (ret) {

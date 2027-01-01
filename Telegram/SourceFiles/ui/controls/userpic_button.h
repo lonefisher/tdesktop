@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/buttons.h"
 #include "ui/userpic_view.h"
 
+class QPainter;
 class PeerData;
 
 namespace Data {
@@ -163,7 +164,7 @@ private:
 	void handleStreamingUpdate(Media::Streaming::Update &&update);
 	void handleStreamingError(Media::Streaming::Error &&error);
 	void streamingReady(Media::Streaming::Information &&info);
-	void paintUserpicFrame(Painter &p, QPoint photoPosition);
+	void paintUserpicFrame(QPainter &p, QPoint photoPosition);
 
 	[[nodiscard]] bool useForumShape() const;
 	void grabOldUserpic();
@@ -210,6 +211,7 @@ private:
 	Animations::Simple _changeOverlayShown;
 
 	rpl::event_stream<ChosenImage> _chosenImages;
+	uint64 _photoGeneration = 0;
 
 	Source _source = Source::Custom;
 	rpl::lifetime _sourceLifetime;

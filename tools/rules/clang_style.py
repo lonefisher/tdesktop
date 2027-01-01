@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -21,24 +22,51 @@ def tidy_binary():
         or shutil.which("clang-tidy", path="/opt/homebrew/opt/llvm/bin"))
 
 
-def check_staged(sources):
-    if not sources:
+def check_staged(sources, geometry_sources):
+    if not sources and not geometry_sources:
         return 0
     root = Path(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\n")))
     configured = os.environ.get("STYLECHECK_PLUGIN")
     plugin = Path(configured) if configured else (
         root.parent / "stylecheck/build/libtdesktopstylecheck.so")
-    if not configured and not plugin.is_file():
-        return 0
     try:
-        return run(root, plugin.resolve(), sources)
+        if geometry_sources and run(root, None, geometry_sources):
+            return 1
+        if sources and (configured or plugin.is_file()):
+            return run(root, plugin.resolve(), sources)
+        return 0
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         print(f"clang-tidy style check could not run: {error}", file=sys.stderr)
         return 1
 
 
+def target_system(database):
+    systems = set()
+    for path in database.parent.glob("CMakeFiles/*/CMakeSystem.cmake"):
+        systems.update(re.findall(r'^set\(CMAKE_SYSTEM_NAME "([^"]+)"\)',
+            path.read_text(encoding="utf-8"), re.MULTILINE))
+    return systems.pop() if len(systems) == 1 else None
+
+
+def excluded_by_platform(path, system):
+    if not system or not path.startswith("Telegram/SourceFiles/"):
+        return False
+    windows = system in ("Windows", "WindowsStore", "WindowsPhone")
+    apple = system in ("Darwin", "iOS", "tvOS", "watchOS", "visionOS")
+    # Match the first applicable rule in cmake/nice_target_sources.cmake.
+    if re.search(r"/(win|windows|winrc)/|[_/]win\.", path):
+        return not windows
+    if re.search(r"/(mac|darwin|osx)/|[_/](mac|darwin|osx)\.", path):
+        return not apple
+    if re.search(r"/linux/|[_/]linux\.", path):
+        return windows or apple
+    if re.search(r"/posix/|[_/]posix\.", path):
+        return windows
+    return False
+
+
 def run(root, plugin, sources, *, database=None, export_fixes=None):
-    if not plugin.is_file():
+    if plugin is not None and not plugin.is_file():
         raise ValueError(f"stylecheck plugin not found at {plugin}")
     tidy = tidy_binary()
     if not tidy:
@@ -57,6 +85,7 @@ def run(root, plugin, sources, *, database=None, export_fixes=None):
     headers = {}
     if any(path.endswith(".h") for path in sources) and manifest.is_file():
         headers = json.loads(manifest.read_bytes())
+    system = target_system(database)
     units = set()
     line_filter = []
     roots = {root}
@@ -65,7 +94,7 @@ def run(root, plugin, sources, *, database=None, export_fixes=None):
         unit = headers.get(path, path[:-2] + ".cpp") if header else path
         name = known_sources.get((root / unit).resolve())
         if name is None:
-            if header:
+            if (header and plugin is not None) or excluded_by_platform(path, system):
                 continue
             raise ValueError(f"{path} is missing from {commands}; "
                 "reconfigure the build and regenerate the database")
@@ -84,13 +113,14 @@ def run(root, plugin, sources, *, database=None, export_fixes=None):
 
     with tempfile.TemporaryDirectory(prefix="tdesktop-stylecheck-") as folder:
         overlay = write_overlay(sorted(roots), Path(folder), sources)
-        command = [tidy, f"--load={plugin}", f"--checks=-*,{CHECKS}",
-            "--config={}", "--quiet",
+        options = ([f"--load={plugin}", f"--checks=-*,{CHECKS}", "--config={}"]
+            if plugin is not None else [f"--config-file={root / '.clang-tidy'}"])
+        command = [tidy, *options, "--quiet",
             f"-p={database.resolve()}", f"--vfsoverlay={overlay}",
             "--line-filter=" + json.dumps(line_filter + header_filter)]
-        if export_fixes is None:
+        if export_fixes is None and plugin is not None:
             command.append(f"--warnings-as-errors={CHECKS}")
-        else:
+        elif export_fixes is not None:
             command.append(f"--export-fixes={export_fixes}")
         if header_filter:
             command.append("--header-filter=.*")

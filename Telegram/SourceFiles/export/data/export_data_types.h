@@ -434,7 +434,6 @@ struct File {
 		Unavailable,
 		FileType,
 		FileSize,
-		DateLimits,
 	};
 	FileLocation location;
 	int64 size = 0;
@@ -452,8 +451,8 @@ struct Image {
 	File file;
 };
 
-// td_export does not link lib_ui, so the svg/svgz reader guard lives here.
-[[nodiscard]] bool IsSvgFormat(const QByteArray &format);
+// td_export does not link lib_ui, so the image format guard lives here.
+[[nodiscard]] bool IsSupportedFormat(const QByteArray &format);
 
 std::pair<QString, QSize> WriteImageThumb(
 	const QString &basePath,
@@ -970,7 +969,7 @@ struct ActionTopicCreate {
 
 struct ActionTopicEdit {
 	Utf8String title;
-	std::optional<uint64> iconEmojiId = 0;
+	std::optional<uint64> iconEmojiId;
 };
 
 struct ActionSuggestProfilePhoto {
@@ -1451,12 +1450,6 @@ MessagesSlice ParseMessagesSlice(
 	const QString &mediaFolder);
 MessagesSlice AdjustMigrateMessageIds(MessagesSlice slice);
 
-bool SingleMessageBefore(
-	const MTPmessages_Messages &data,
-	TimeId date);
-bool SingleMessageAfter(
-	const MTPmessages_Messages &data,
-	TimeId date);
 bool SkipMessageByDate(const Message &message, const Settings &settings);
 
 Utf8String FormatPhoneNumber(const Utf8String &phoneNumber);

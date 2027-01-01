@@ -13,9 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/unixtime.h"
 #include "core/ui_integration.h"
 #include "data/stickers/data_custom_emoji.h"
-#include "data/data_channel_earn.h"
 #include "data/data_session.h"
-#include "data/data_user.h"
 #include "info/bot/earn/info_bot_earn_widget.h"
 #include "info/bot/starref/info_bot_starref_common.h"
 #include "info/bot/starref/info_bot_starref_join_widget.h"
@@ -32,8 +30,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "statistics/chart_widget.h"
 #include "ui/effects/credits_graphics.h"
 #include "ui/layers/generic_box.h"
-#include "ui/toast/toast.h"
-#include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/slider_natural_width.h"
 #include "ui/widgets/sliding_tabs.h"
@@ -72,20 +68,6 @@ InnerWidget::InnerWidget(QWidget *parent, not_null<Controller*> controller)
 }
 
 void InnerWidget::load() {
-	const auto apiLifetime = lifetime().make_state<rpl::lifetime>();
-
-	const auto request = [=](Fn<void(Data::CreditsEarnStatistics)> done) {
-		const auto api = apiLifetime->make_state<Api::CreditsEarnStatistics>(
-			peer()->asUser());
-		api->request(
-		) | rpl::on_error_done([show = _show](const QString &error) {
-			show->showToast(error);
-		}, [=] {
-			done(api->data());
-			apiLifetime->destroy();
-		}, *apiLifetime);
-	};
-
 	Info::Statistics::FillLoading(
 		this,
 		Info::Statistics::LoadingType::Earn,
@@ -93,25 +75,38 @@ void InnerWidget::load() {
 		_showFinished.events());
 
 	_showFinished.events(
-	) | rpl::take(1) | rpl::on_next([=, this, peer = peer()] {
-		request([=](Data::CreditsEarnStatistics state) {
-			_state = state;
+	) | rpl::take(1) | rpl::on_next([=] {
+		requestStats([=] {
 			_loaded.fire(true);
 			fill();
+			subscribeToUpdates();
+		});
+	}, lifetime());
+}
 
-			peer->session().account().mtpUpdates(
-			) | rpl::on_next([=](const MTPUpdates &updates) {
-				using TL = MTPDupdateStarsRevenueStatus;
-				Api::PerformForUpdate<TL>(updates, [&](const TL &d) {
-					const auto peerId = peerFromMTP(d.vpeer());
-					if (peerId == peer->id) {
-						request([=](Data::CreditsEarnStatistics state) {
-							_state = state;
-							_stateUpdated.fire({});
-						});
-					}
+void InnerWidget::requestStats(Fn<void()> done) {
+	const auto api = _apiLifetime.make_state<Api::CreditsEarnStatistics>(
+		peer()->asUser());
+	api->request(
+	) | rpl::on_error_done([show = _show](const QString &error) {
+		show->showToast(error);
+	}, [=] {
+		_state = api->data();
+		done();
+		_apiLifetime.destroy();
+	}, _apiLifetime);
+}
+
+void InnerWidget::subscribeToUpdates() {
+	peer()->session().account().mtpUpdates(
+	) | rpl::on_next([=, peerId = peer()->id](const MTPUpdates &updates) {
+		using TL = MTPDupdateStarsRevenueStatus;
+		Api::PerformForUpdate<TL>(updates, [&](const TL &d) {
+			if (peerId == peerFromMTP(d.vpeer())) {
+				requestStats([=] {
+					_stateUpdated.fire({});
 				});
-			}, lifetime());
+			}
 		});
 	}, lifetime());
 }
@@ -218,7 +213,9 @@ void InnerWidget::fill() {
 		Ui::AddSkip(container);
 		Ui::AddSkip(container);
 		addOverview(
-			rpl::single(data.currentBalance),
+			_stateUpdated.events_starting_with({}) | rpl::map([=] {
+				return _state.currentBalance;
+			}),
 			tr::lng_bot_earn_reward);
 		Ui::AddSkip(container);
 		Ui::AddSkip(container);
@@ -435,6 +432,7 @@ void InnerWidget::restoreState(not_null<Memento*> memento) {
 	_state = memento->state();
 	if (_state) {
 		fill();
+		subscribeToUpdates();
 	} else {
 		load();
 	}

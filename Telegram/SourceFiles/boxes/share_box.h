@@ -59,6 +59,7 @@ class SlideWrap;
 class PopupMenu;
 } // namespace Ui
 
+class ShareTopicGrid;
 class ShareBox;
 
 struct ShareBoxStyleOverrides {
@@ -91,6 +92,9 @@ void FastShareLink(
 	std::shared_ptr<Main::SessionShow> show,
 	const QString &url,
 	ShareBoxStyleOverrides st = {});
+[[nodiscard]] TextWithTags ShareLinkText(
+	const QString &link,
+	TextWithTags comment);
 [[nodiscard]] base::weak_qptr<Ui::BoxContent> FastShareImage(
 	std::shared_ptr<Main::SessionShow> show,
 	QImage image,
@@ -195,6 +199,9 @@ private:
 
 	class Inner;
 	QPointer<Inner> _inner;
+	QPointer<ShareTopicGrid> _topics;
+	QString _recipientQuery;
+	rpl::variable<QString> _destinationTitle;
 
 	bool _hasSelected = false;
 	rpl::variable<QString> _copyLinkText;
