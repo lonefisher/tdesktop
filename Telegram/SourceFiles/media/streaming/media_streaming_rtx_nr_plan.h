@@ -251,10 +251,6 @@ enum class RtxNrHdrPlace {
 
 inline constexpr int kHdrOverlayHitTransparent = -1;
 
-[[nodiscard]] inline bool EnhancementYieldsToInput(bool inputPending) {
-	return inputPending;
-}
-
 [[nodiscard]] inline int NextEnhancementWakeMs(int wakeInMs, int lastPaintMs) {
 	if (wakeInMs <= 0) {
 		return 0;

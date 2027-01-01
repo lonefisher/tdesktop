@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <cstdint>
 #include <cstring>
 #include <cmath>
+#include <utility>
 
 namespace Media::Streaming {
 
@@ -475,6 +476,34 @@ enum class RtxHdrInputAction { Release, Hold, Render };
 		: (samePresentation && !alreadyHeld)
 		? RtxHdrInputAction::Hold
 		: RtxHdrInputAction::Render;
+}
+
+struct RtxHdrLayers {
+	bool vsr = false;
+	bool nr = false;
+	bool cutouts = false;
+};
+
+template <typename Upscale, typename Denoise, typename Present>
+[[nodiscard]] inline auto ComposeRtxHdr(
+		RtxHdrLayers layers,
+		Upscale upscale,
+		Denoise denoise,
+		Present present) {
+	using Image = decltype(upscale());
+	const auto prepare = layers.vsr && (layers.nr || layers.cutouts);
+	auto base = prepare ? upscale() : Image();
+	const auto toneMapOnly = !layers.vsr || !base.isNull();
+	if (layers.nr) {
+		auto cleaned = denoise(base);
+		if (!cleaned.isNull()) {
+			base = std::move(cleaned);
+		}
+	}
+	if (present(base, toneMapOnly)) {
+		return layers.cutouts ? base : Image();
+	}
+	return (layers.vsr && !prepare) ? upscale() : base;
 }
 
 [[nodiscard]] inline RtxVsrSession NoteRtxHdrResult(

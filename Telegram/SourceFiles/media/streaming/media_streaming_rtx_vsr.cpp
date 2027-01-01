@@ -440,7 +440,7 @@ public:
 	}
 
 	[[nodiscard]] bool yieldToInput(
-			const FrameWithInfo &frame,
+			FrameWithInfo &frame,
 			const RtxEnhanceRequest &request) {
 		const auto hwnd = reinterpret_cast<HWND>(request.windowId);
 		const auto visible = _popup && _popupOwner == hwnd
@@ -454,6 +454,8 @@ public:
 		_hdrHeld = (action == RtxHdrInputAction::Hold);
 		if (action == RtxHdrInputAction::Release) {
 			hidePopup(hwnd);
+		} else if (_hdrHeld && !_hdrUnderlay.isNull()) {
+			frame = ApplyRtxImage(std::move(frame), _hdrUnderlay);
 		}
 		return action != RtxHdrInputAction::Render;
 	}
@@ -471,66 +473,41 @@ public:
 			const RtxEnhanceRequest &request,
 			bool hdrEnabled,
 			bool vsrEnabled) {
-		HdrOverlayNr() = false;
-		auto cleanedHdr = false;
-		if (hdrEnabled
-			&& request.viewerNr
-			&& !request.suspendHdr
-			&& !frame.alpha
-			&& RtxDlssNrEnabled()) {
-			auto picture = frame;
-			auto vsrDone = false;
-			if (vsrEnabled) {
-				auto upscaled = upscale(
-					frame,
-					request.targetPixels,
-					request.path,
-					request.videoTag);
-				if (!upscaled.isNull()) {
-					picture.image = std::move(upscaled);
-					picture.yuv = nullptr;
-					picture.nativeFrame = nullptr;
-					picture.format = FrameFormat::ARGB32;
-					picture.alpha = false;
-					picture.avPixelFormat = -1;
-					vsrDone = true;
-				}
-			}
+		const auto resolve = [&] {
+			return upscale(
+				frame,
+				request.targetPixels,
+				request.path,
+				request.videoTag);
+		};
+		if (!hdrEnabled) {
+			return resolve();
+		}
+		const auto picture = [&](const QImage &image) {
+			auto result = ApplyRtxImage(frame, image);
+			result.sourceHdr = frame.sourceHdr;
+			return result;
+		};
+		const auto layers = RtxHdrLayers{
+			.vsr = vsrEnabled,
+			.nr = request.viewerNr && !request.suspendHdr
+				&& !frame.alpha && RtxDlssNrEnabled(),
+			.cutouts = !request.suspendHdr && !request.controlHoles.isEmpty(),
+		};
+		return ComposeRtxHdr(layers, resolve, [&](const QImage &base) {
 			auto cleaned = RtxDlssNrImage(
-				picture,
+				picture(base),
 				request.viewerFullscreen,
 				request.viewerLongEdge);
-			if (!cleaned.isNull()) {
-				picture.image = std::move(cleaned);
-				picture.yuv = nullptr;
-				picture.nativeFrame = nullptr;
-				picture.format = FrameFormat::ARGB32;
-				picture.alpha = false;
-				picture.avPixelFormat = -1;
-				auto tone = request;
-				tone.toneMapOnly = vsrDone || !vsrEnabled;
-				cleanedHdr = true;
-				if (presentHdr(picture, tone)) {
-					HdrOverlayNr() = true;
-					return {};
-				}
-			}
-		}
-		if (!cleanedHdr && hdrEnabled && presentHdr(frame, request)) {
-			if (!vsrEnabled) {
-				upscale(
-					frame,
-					request.targetPixels,
-					request.path,
-					request.videoTag);
-			}
-			return {};
-		}
-		return upscale(
-			frame,
-			request.targetPixels,
-			request.path,
-			request.videoTag);
+			HdrOverlayNr() = !cleaned.isNull();
+			return cleaned;
+		}, [&](const QImage &base, bool toneMapOnly) {
+			auto tone = request;
+			tone.toneMapOnly = toneMapOnly;
+			const auto shown = presentHdr(picture(base), tone);
+			_hdrUnderlay = (shown && layers.cutouts) ? base : QImage();
+			return shown;
+		});
 	}
 
 	[[nodiscard]] QImage upscale(
@@ -1613,6 +1590,7 @@ private:
 		_popupOwner = nullptr;
 		_popupRect = {};
 		_popupHoles = {};
+		_hdrUnderlay = {};
 		_swap.Reset();
 		_swapWidth = _swapHeight = 0;
 	}
@@ -1625,6 +1603,7 @@ private:
 		if (owner && _popupOwner != owner) {
 			return;
 		}
+		_hdrUnderlay = {};
 		if (IsWindowVisible(_popup)) {
 			ShowWindow(_popup, SW_HIDE);
 		}
@@ -2180,6 +2159,7 @@ private:
 	unsigned _hdrPeak = 1000;
 	QRect _popupRect;
 	QRegion _popupHoles;
+	QImage _hdrUnderlay;
 	Cache _cache;
 	bool _hdrOutput = false;
 	bool _hdrWithVsr = false;
@@ -2431,7 +2411,7 @@ QRect RtxScreenRect(
 }
 
 bool RtxHdrYieldToInput(
-		const FrameWithInfo &frame,
+		FrameWithInfo &frame,
 		const RtxEnhanceRequest &request) {
 #if defined Q_OS_WIN
 	return Processor::Instance().yieldToInput(frame, request);

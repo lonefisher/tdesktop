@@ -380,6 +380,46 @@ void TestPackAndBlank() {
 	Check(!RtxOutputRejectedAsBlank(200, 1), "visible output kept");
 }
 
+void TestHdrCutouts() {
+	struct Image {
+		int width = 0;
+		bool isNull() const { return !width; }
+	};
+	for (const auto shown : { false, true }) {
+		for (const auto controls : { false, true, false }) {
+			for (const auto vsr : { false, true }) {
+				auto upscales = 0;
+				const auto base = ComposeRtxHdr({ vsr, false, controls }, [&] {
+					++upscales;
+					return Image{ 3840 };
+				}, [](Image) {
+					Check(false, "NR disabled");
+					return Image();
+				}, [&](Image image, bool toneMapOnly) {
+					Check(image.width == ((vsr && controls) ? 3840 : 0),
+						"only cutouts need a separate VSR picture");
+					Check(toneMapOnly == (!vsr || controls),
+						"direct HDR handles VSR when controls hide");
+					return shown;
+				});
+				const auto exposed = vsr && (controls || !shown);
+				Check(base.width == (exposed ? 3840 : 0),
+					"cutouts and failed HDR retain enhanced SDR");
+				Check(upscales == int(exposed), "no redundant VSR readback");
+			}
+		}
+	}
+	const auto fallback = ComposeRtxHdr({ true, true, true }, [] {
+		return Image{ 2560 };
+	}, [](Image) {
+		return Image();
+	}, [](Image image, bool toneMapOnly) {
+		Check(toneMapOnly && image.width == 2560, "HDR reuses VSR without NR");
+		return true;
+	});
+	Check(fallback.width == 2560, "unavailable NR preserves VSR");
+}
+
 void TestHdrContinuity() {
 	for (const auto driver : { false, true }) {
 		Check(ChooseRtxHdrBackend(true, driver) == RtxHdrBackend::Ngx,
@@ -559,6 +599,7 @@ int main() {
 	TestSession();
 	TestPackAndBlank();
 	TestHdrPlan();
+	TestHdrCutouts();
 	TestHdrContinuity();
 	if (Failed) {
 		std::fprintf(stderr, "%d checks failed\n", Failed);
