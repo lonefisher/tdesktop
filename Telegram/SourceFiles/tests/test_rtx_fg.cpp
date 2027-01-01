@@ -6,6 +6,8 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "media/streaming/media_streaming_rtx_fg_plan.h"
+#include "media/streaming/media_streaming_rtx_nr_plan.h"
+#include "media/streaming/media_streaming_rtx_vsr_plan.h"
 
 #include <cstdio>
 #include <cstring>
@@ -218,11 +220,12 @@ void TestPublishedPair() {
 	}
 }
 
+struct Image {
+	int value = 0;
+	bool isNull() const { return !value; }
+};
+
 void TestHold() {
-	struct Image {
-		int value = 0;
-		bool isNull() const { return !value; }
-	};
 	auto hold = RtxFgHold<Image>();
 	auto clock = PlayingClock();
 	for (auto offset : { 0, 8, 16, 24, 32, 40 }) {
@@ -260,6 +263,51 @@ void TestHold() {
 	Check(!hold.select(make, 1, 2, { 17 }).isNull(), "before reset");
 	hold = {};
 	Check(hold.select(late, 1, 2, {}).isNull(), "seek or clip reset");
+}
+
+void TestViewerLayers() {
+	for (const auto fullscreen : { false, true }) {
+		auto clock = PlayingClock();
+		clock.fullscreen = fullscreen;
+		clock.windowWidth = fullscreen ? 960 : 1600;
+		const auto size = RtxVsrSize{ clock.width, clock.height };
+		const auto display = ViewerDisplaySize(
+			size,
+			{ clock.windowWidth, 900 },
+			1.,
+			fullscreen ? 0. : 1.);
+		Check(display.width == (fullscreen ? 960 : 1280), "viewer scale");
+		const auto plan = PlanRtxFrameGeneration(clock);
+		Check(plan.decision == RtxFgDecision::Interpolate, "generated sample");
+		const auto generated = Image{ int(plan.pictureTime) };
+		const auto nr = RtxNrViewerAllows(fullscreen, clock.windowWidth);
+		Check(nr, "NR in large window or fullscreen");
+		for (const auto controls : { false, true, true, false }) {
+			auto calls = std::string();
+			const auto result = ComposeRtxHdr({ true, nr, controls }, [&] {
+				calls += 'V';
+				Check(RtxViewerTarget(size) == RtxVsrSize{ 2560, 1440 },
+					"VSR processes the generated sample at 2x");
+				return Image{ generated.value + 1 };
+			}, [&](Image image) {
+				calls += 'N';
+				Check(image.value == generated.value + 1, "NR sees VSR");
+				return Image{ image.value + 1 };
+			}, [&](Image image, bool toneMapOnly) {
+				calls += 'H';
+				Check(toneMapOnly && image.value == generated.value + 2,
+					"HDR consumes the cleaned sample without upscaling twice");
+				return true;
+			});
+			Check(calls == "VNH", "one pass per effect");
+			Check(result.value == (controls ? generated.value + 2 : 0),
+				"only visible cutouts expose the cleaned base");
+		}
+		clock.pair = false;
+		const auto seek = PlanRtxFrameGeneration(clock);
+		Check(seek.decision == RtxFgDecision::ShowSource
+			&& seek.reason == RtxFgReason::Pair, "seek waits for a new pair");
+	}
 }
 
 void TestTimingAndSync() {
@@ -369,6 +417,7 @@ int main() {
 	TestGates();
 	TestPublishedPair();
 	TestHold();
+	TestViewerLayers();
 	TestTimingAndSync();
 	if (Failed) {
 		std::fprintf(stderr, "%d checks failed\n", Failed);

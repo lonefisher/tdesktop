@@ -1786,6 +1786,7 @@ PRIVATE
     media/view/media_view_playback_progress.h
     media/view/media_view_playback_sponsored.cpp
     media/view/media_view_playback_sponsored.h
+    media/view/media_view_enhance_input.h
     media/view/media_view_video_enhance.cpp
     media/view/media_view_video_enhance.h
     media/view/media_view_video_stream.cpp

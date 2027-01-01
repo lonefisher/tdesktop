@@ -61,7 +61,7 @@ struct RtxEnhanceRequest {
 };
 
 [[nodiscard]] bool RtxHdrYieldToInput(
-	const FrameWithInfo &frame,
+	FrameWithInfo &frame,
 	const RtxEnhanceRequest &request);
 [[nodiscard]] bool RtxHdrOverlayIncludesNr();
 

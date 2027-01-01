@@ -144,6 +144,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <kurlmimedata.h>
 
+#include "media/view/media_view_enhance_input.h"
+
 namespace Media {
 namespace View {
 namespace {
@@ -1547,26 +1549,6 @@ bool OverlayWidget::showCopyMediaRestriction(bool skipPRemiumCheck) {
 	return true;
 }
 
-bool ViewerInputPending() {
-#if defined Q_OS_WIN
-	MSG message;
-	return PeekMessageW(
-			&message,
-			nullptr,
-			WM_KEYFIRST,
-			WM_KEYLAST,
-			PM_NOREMOVE)
-		|| PeekMessageW(
-			&message,
-			nullptr,
-			WM_MOUSEFIRST,
-			WM_MOUSELAST,
-			PM_NOREMOVE);
-#else // Q_OS_WIN
-	return false;
-#endif // Q_OS_WIN
-}
-
 bool OverlayWidget::videoShown() const {
 	return _streamed
 		&& _streamed->ready
@@ -1686,28 +1668,27 @@ Streaming::FrameWithInfo OverlayWidget::videoFrameWithInfo(
 		logical,
 		top->devicePixelRatioF());
 	auto holes = QRegion();
-	const auto add = [&](QRect rect) {
-		if (!rect.isEmpty()) {
+	const auto add = [&](QRect rect, bool visible = true) {
+		if (visible && !rect.isEmpty()) {
 			holes += rect;
 		}
 	};
 	if (_controlsOpacity.current() > 0.02) {
 		add(_bottomShadowRect);
 		add(_topShadowRect);
-		add(footerGeometry());
-		add(_captionRect);
-		add(_groupThumbsRect);
-		add(_leftNavOver);
-		add(_rightNavOver);
-		add(_saveNavOver);
-		add(_shareNavOver);
-		add(_rotateNavOver);
-		add(_moreNavOver);
-		add(_drawNavOver);
-		add(_recognizeNavOver);
-		add(_headerNav);
-		add(_nameNav);
-		add(_dateNav);
+		if (!_fullScreenVideo) {
+			add(footerGeometry(), !_stories);
+			add(_captionRect);
+			add(_groupThumbsRect, _groupThumbs != nullptr);
+			add(_leftNavOver, _leftNavVisible);
+			add(_rightNavOver, _rightNavVisible);
+			add(_saveNavOver, _saveVisible);
+			add(_shareNavOver, _shareVisible);
+			add(_rotateNavOver, _rotateVisible);
+			add(_moreNavOver);
+			add(_drawNavOver, _drawVisible);
+			add(_recognizeNavOver, _recognizeVisible);
+		}
 	}
 	if (_streamed
 		&& _streamed->controls
@@ -1724,11 +1705,10 @@ Streaming::FrameWithInfo OverlayWidget::videoFrameWithInfo(
 				rect.translated(origin),
 				top->devicePixelRatioF());
 		}
-		request.controlHoles = screenHoles;
+		request.controlHoles = screenHoles.intersected(request.videoScreenPx);
 	}
 #endif // Q_OS_WIN
-	if (Streaming::EnhancementYieldsToInput(ViewerInputPending())
-		&& Streaming::RtxHdrYieldToInput(info, request)) {
+	if (ViewerInputPending() && Streaming::RtxHdrYieldToInput(info, request)) {
 		noteEnhanceSkipInput();
 	} else {
 		const auto started = crl::now();
@@ -6131,6 +6111,9 @@ void OverlayWidget::restartAtSeekPosition(crl::time position) {
 	if (_speedBoostActive) {
 		options.speed = _speedBoostSpeed;
 	}
+#if defined Q_OS_WIN
+	Streaming::RtxHdrReleaseWindow(quintptr(widget()->window()->winId()));
+#endif // Q_OS_WIN
 	_streamed->instance.play(options);
 	if (_streamingStartPaused) {
 		_streamed->instance.pause();
