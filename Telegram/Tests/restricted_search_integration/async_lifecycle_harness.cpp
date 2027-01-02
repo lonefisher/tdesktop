@@ -65,7 +65,10 @@ C::Response end(std::vector<C::Message> rows = {}) { return { std::move(rows), t
 struct Fixture {
 	Clock clock; Candidates candidates; Transport transport;
 	std::shared_ptr<C::Account> account = std::make_shared<C::Account>();
-	C::Coordinator core{ transport, clock, candidates, account };
+	std::vector<RestrictedSearch::Progress> progress;
+	C::Coordinator core{ transport, clock, candidates, account, {
+		.progress = [this](auto value) { progress.push_back(value); },
+	} };
 	std::vector<C::Page> pages;
 	void start(C::Query q = {}) { core.start(std::move(q), [this](C::Page p) { pages.push_back(std::move(p)); }); flush(); }
 	void flush() { clock.advance(clock.now()); }
@@ -90,6 +93,9 @@ void networkRetryAndDecodeReentrancy();
 void synchronousCancellation();
 void officialPreviewProgressAndPace();
 void activeChatsBeforeColdOnes();
+void pagedSearchProgress();
+void overlappingPageProgress();
+void lastSupplementProgress();
 int main() {
 	try {
 		for (const auto &[name, run] : std::vector<std::pair<const char*, void(*)()>>{
@@ -100,10 +106,13 @@ int main() {
 			{"106 candidates flood recovery",manyCandidatesFloodRecovery},{"network retry/decode cancellation",networkRetryAndDecodeReentrancy},
 			{"synchronous dispatch cancellation",synchronousCancellation},
 			{"official preview, progress and pace",officialPreviewProgressAndPace},
-			{"active chats before cold ones",activeChatsBeforeColdOnes}}) {
+			{"active chats before cold ones",activeChatsBeforeColdOnes},
+			{"paged search progress",pagedSearchProgress},
+			{"overlapping page progress",overlappingPageProgress},
+			{"last supplement progress",lastSupplementProgress}}) {
 			run(); std::cout << "PASS: " << name << '\n';
 		}
-		std::cout << "production core: 15 scenarios passed\n"; return 0;
+		std::cout << "production core: 18 scenarios passed\n"; return 0;
 	}
 	catch (const std::exception &e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }
 }
@@ -491,6 +500,157 @@ void activeChatsBeforeColdOnes() {
 		<< " legacy_supplement_requests=4"
 		<< " activity_supplement_requests=" << supplements
 		<< '\n';
+}
+void pagedSearchProgress() {
+	constexpr auto count = 107;
+	constexpr auto interval = RestrictedSearch::AccountSchedule::kSendInterval;
+	Fixture f;
+	for (auto peer = C::Peer(1); peer <= count; ++peer) {
+		f.candidates.facts.candidates.push_back(candidate(peer));
+	}
+	f.start();
+	auto rows = std::vector<C::Message>();
+	for (auto i = 0; i != 50; ++i) {
+		rows.push_back(message(500 - i, count, 100 - i));
+	}
+	f.transport.reply(0, end(std::move(rows)));
+	for (auto i = size_t(1); i < size_t(count); ++i) {
+		f.transport.reply(i, end());
+		f.clock.advance(f.clock.now() + interval);
+	}
+	const auto pending = f.progress.back();
+	check(f.pages.empty() && pending.barVisible()
+		&& pending.completed == count - 1 && pending.total == count,
+		"last supplement still outstanding");
+	f.transport.reply(count, {
+		{ message(500, count, 100), message(100, count, 42) }, false, false, {} });
+	f.flush();
+	check(f.pages.size() == 1 && f.pages[0].loadedCount == 50
+		&& f.pages[0].hasMore && !f.pages[0].exactTotal
+		&& f.account->running() == 0, "first page retains a live cursor");
+	check(!f.progress.back().barVisible()
+		&& f.progress.back().completed == count - 1,
+		"idle cursor must not keep enhanced search running");
+	const auto decoded = f.transport.decoded;
+	f.transport.reply(count, end());
+	f.transport.error(count, { C::Failure::FloodWait, 5000 });
+	f.clock.advance(f.clock.now() + 60000);
+	check(f.transport.decoded == decoded && f.transport.sent.size() == count + 1
+		&& !f.clock.due && !f.progress.back().barVisible(),
+		"no background drain or duplicate callback");
+	f.core.requestMore();
+	f.flush();
+	check(f.progress.back() == pending && f.transport.sent.size() == count + 2
+		&& f.transport.sent.back().request.cursor.msg == 42,
+		"next page resumes work at the saved cursor");
+	f.transport.error(count + 1, { C::Failure::FloodWait, 1000 });
+	f.flush();
+	const auto blockedEvents = f.progress.size();
+	f.clock.advance(f.clock.now() + 999);
+	check(f.progress.back().block == RestrictedSearch::ProgressBlock::FloodWait
+		&& f.progress.size() == blockedEvents && f.transport.sent.size() == count + 2,
+		"cooldown keeps progress blocked without repeated notifications");
+	f.clock.advance(f.clock.now() + 1);
+	check(f.progress.back() == pending && f.transport.sent.size() == count + 3
+		&& f.transport.sent.back().request.cursor.msg == 42,
+		"retry clears the block and reuses the cursor");
+	f.transport.reply(count + 2, end({ message(100, count, 42), message(90, count, 41) }));
+	f.flush();
+	check(f.pages.size() == 2 && f.pages.back().exactTotal == 52
+		&& f.pages.back().items.size() == 2 && f.pages.back().items[0].msg == 42
+		&& f.pages.back().items[1].msg == 41 && !f.progress.back().barVisible(),
+		"deduplicated continuation and exact final count");
+}
+void overlappingPageProgress() {
+	Fixture f;
+	f.candidates.facts.candidates = { candidate(1) };
+	auto query = C::Query();
+	query.merge.pageSize = 1;
+	f.start(query);
+	f.transport.reply(1, { { message(100, 1, 2) }, false, false, {} });
+	f.clock.advance(RestrictedSearch::AccountSchedule::kSendInterval);
+	check(f.transport.sent.size() == 3, "another supplement is in flight");
+	f.transport.reply(0, end({ message(200, 2, 1) }));
+	f.flush();
+	check(f.pages.size() == 1 && f.progress.back().barVisible()
+		&& f.account->running() == 1, "page ready while request still running");
+	f.transport.reply(2, { { message(90, 1, 1) }, false, false, {} });
+	f.flush();
+	check(!f.progress.back().barVisible() && f.account->running() == 0,
+		"late nonterminal response leaves only a cursor");
+	const auto events = f.progress.size();
+	f.core.requestMore();
+	f.flush();
+	check(f.pages.size() == 2 && f.pages.back().items.size() == 1
+		&& f.pages.back().items.front().msg == 2
+		&& f.progress.size() == events && f.transport.sent.size() == 3,
+		"buffered continuation does not restart progress");
+
+	Fixture g;
+	g.candidates.facts.candidates = { candidate(1) };
+	g.start(query);
+	g.transport.reply(0, { { message(200, 2, 1) }, false, false, 1 });
+	g.transport.reply(1, { { message(100, 1, 2) }, false, false, {} });
+	g.flush();
+	check(g.pages.empty() && !g.progress.back().barVisible()
+		&& g.transport.sent.size() == 3 && !g.transport.sent.back().request.peer,
+		"only the official source still needs a page");
+	g.transport.error(2);
+	g.flush();
+	check(g.pages.size() == 1 && g.pages.back().hasMore
+		&& g.pages.back().coverage == C::Engine::Coverage::Partial
+		&& !g.progress.back().barVisible(), "partial page keeps its continuation");
+	g.core.requestMore();
+	g.flush();
+	check(g.progress.back().barVisible() && g.account->running() == 0
+		&& g.transport.sent.size() == 3, "paced supplement is queued");
+	g.clock.advance(RestrictedSearch::AccountSchedule::kSendInterval);
+	g.transport.reply(3, end());
+	g.flush();
+	check(g.pages.size() == 2 && g.pages.back().loadedCount == 2
+		&& !g.pages.back().hasMore && !g.pages.back().exactTotal
+		&& g.pages.back().error == C::Failure::Network
+		&& !g.progress.back().barVisible(), "partial pagination remains incomplete");
+}
+void lastSupplementProgress() {
+	for (const auto error : { C::Failure::None, C::Failure::Network, C::Failure::Timeout }) {
+		Fixture f;
+		auto empty = candidate(2);
+		empty.knownEmpty = true;
+		auto denied = candidate(3);
+		denied.facts.forbidden = true;
+		f.candidates.facts.candidates = { candidate(1), empty, denied, candidate(1) };
+		f.start();
+		check(f.progress.back().total == 1, "skipped and duplicate sources excluded");
+		f.transport.reply(0, end({ message(100, 4, 1) }));
+		if (error == C::Failure::None) {
+			f.transport.reply(1, {});
+		} else if (error == C::Failure::Network) {
+			f.transport.error(1);
+		} else {
+			f.clock.advance(C::Coordinator::kDeadline - 1);
+			check(f.pages.empty() && f.progress.back().barVisible(), "timeout too early");
+			f.clock.advance(C::Coordinator::kDeadline);
+			check(f.transport.sent[1].cancelled, "timeout cancels the last request");
+		}
+		f.flush();
+		check(f.pages.size() == 1 && f.pages.back().loadedCount == 1
+			&& f.pages.back().error == error && !f.progress.back().barVisible()
+			&& f.pages.back().exactTotal.has_value() == (error == C::Failure::None)
+			&& f.account->running() == 0, "last response keeps results and honest totals");
+	}
+	Fixture f;
+	f.candidates.facts.candidates = { candidate(1) };
+	f.start();
+	f.candidates.facts.candidates.clear();
+	f.start();
+	const auto events = f.progress.size();
+	f.transport.reply(1, end({ message(100, 1, 1) }));
+	f.transport.error(1, { C::Failure::FloodWait, 5000 });
+	f.flush();
+	check(f.transport.sent[1].cancelled && f.progress.size() == events
+		&& f.transport.decoded == 0 && f.core.cooldownLeft() == 0,
+		"cancelled supplement cannot change the replacement search");
 }
 void synchronousCancellation() {
 	struct CancellingTransport final : C::Transport {
