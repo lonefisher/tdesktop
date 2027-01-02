@@ -255,7 +255,6 @@ private:
 		if (_events.prepared) _events.prepared(int(_sources.size()),
 			status == Scope::Preparation::Partial, _clock.now() - _started);
 		_candidates.end();
-		publishProgress();
 	}
 	void release(Source &source, bool cancelRequest) {
 		const auto ticket = std::exchange(source.request, Ticket(0));
@@ -294,10 +293,9 @@ private:
 		auto accepted = false;
 		if (protocol) _engine->fail(index, Failure::Protocol);
 		else accepted = _engine->feed(index, std::move(items), exhausted);
+		arm(0);
 		if (accepted && !index) maybePreview(fed);
 		else if (accepted) maybeSupplementPreview(fed);
-		publishProgress();
-		arm(0);
 	}
 	void failed(int index, Error error) {
 		if (error.kind == Failure::FloodWait) {
@@ -309,7 +307,6 @@ private:
 		} else {
 			fail(index, error.kind);
 		}
-		publishProgress();
 		arm(0);
 	}
 	void dispatch(int index) {
@@ -374,7 +371,7 @@ private:
 		callback(std::move(visible));
 		if (weak.expired()) return;
 	}
-	RestrictedSearch::Progress makeProgress() const {
+	RestrictedSearch::Progress makeProgress(const Engine::Step &step) const {
 		auto progress = RestrictedSearch::Progress();
 		if (!_token || !_engine) return progress;
 		const auto wait = cooldownLeft();
@@ -388,18 +385,20 @@ private:
 		}
 		auto total = 0;
 		auto done = 0;
-		auto live = false;
+		// An open cursor can be idle until a later page needs it.
+		auto pending = std::any_of(step.fetch.begin(), step.fetch.end(),
+			[&](int index) { return _sources[index].peer != 0; });
 		for (auto i = 1; i < int(_sources.size()); ++i) {
 			if (!_sources[i].peer) continue;
 			++total;
 			if (_engine->terminal(i)) ++done;
-			else live = true;
+			if (_sources[i].request) pending = true;
 		}
 		progress.completed = done;
 		progress.total = total;
-		progress.retryAfterMs = wait;
-		if (total == 0 || !live) return progress;
+		if (!pending) return progress;
 		if (wait) {
+			progress.retryAfterMs = wait;
 			progress.phase = RestrictedSearch::ProgressPhase::Blocked;
 			progress.block = RestrictedSearch::ProgressBlock::FloodWait;
 			return progress;
@@ -407,10 +406,15 @@ private:
 		progress.phase = RestrictedSearch::ProgressPhase::Determinate;
 		return progress;
 	}
-	void publishProgress() {
+	void publishProgress(const Engine::Step &step = {}) {
 		if (!_events.progress || !_token) return;
-		auto next = makeProgress();
-		if (_hasPublished && next == _published) return;
+		const auto next = makeProgress(step);
+		auto previous = _published;
+		// A shrinking cooldown alone should not repaint the header every tick.
+		if (next.retryAfterMs && next.retryAfterMs < previous.retryAfterMs) {
+			previous.retryAfterMs = next.retryAfterMs;
+		}
+		if (_hasPublished && next == previous) return;
 		_published = next;
 		_hasPublished = true;
 		auto callback = _events.progress;
@@ -423,14 +427,13 @@ private:
 		const auto weak = std::weak_ptr<int>(_token);
 		if (!_prepared && _wanted) prepare();
 		if (weak.expired()) return;
-		auto timedOut = false;
 		for (auto i = 0; i < int(_sources.size()); ++i) {
 			if (_sources[i].request && _sources[i].deadline.expired(_clock.now())) {
 				fail(i, Failure::Timeout);
-				timedOut = true;
 			}
 		}
-		if (timedOut) publishProgress();
+		const auto step = (_prepared && _wanted) ? _engine->step() : Engine::Step();
+		if (!step.pageReady) publishProgress(step);
 		if (weak.expired()) return;
 		if (!_wanted) {
 			if (std::any_of(_sources.begin(), _sources.end(), [](const Source &s) { return bool(s.request); })) arm(25);
@@ -442,7 +445,6 @@ private:
 			arm(25);
 			return;
 		}
-		const auto step = _engine->step();
 		if (step.pageReady) {
 			auto page = Page();
 			static_cast<Engine::Page&>(page) = _engine->takePage();
